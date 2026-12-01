@@ -17,6 +17,12 @@ Written in Swift (AppKit), no third-party dependencies. Works with Logic Pro, Ga
 - **Change history** — the "Changes" filter shows what appeared, was updated or disappeared since the last launch.
 - **Export to CSV**.
 
+## Custom vendor logos
+
+The app draws tiles with brand initials. To use real logos, put `Vendor Name.png` into the logos folder (the "Логотипы" button at the bottom of the list), e.g. `Native Instruments.png`.
+
+Brand logos are trademarks, so they are not bundled with the app.
+
 ## Important: AU plugins cannot live on an external drive
 
 Audio Unit (`.component`) bundles **do not work through symlinks** — macOS simply does not register them and Logic will not see them. Verified experimentally: a real folder registers instantly, a symlink never does.

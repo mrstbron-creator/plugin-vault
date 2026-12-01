@@ -265,6 +265,36 @@ extension String {
     }
 }
 
+// MARK: - Логотипы производителей
+
+final class LogoStore {
+    static let shared = LogoStore()
+    private var cache: [String: NSImage] = [:]
+    private let fm = FileManager.default
+
+    var folder: URL {
+        let dir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PluginVault/Logos", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func logo(for vendor: String) -> NSImage? {
+        if let cached = cache[vendor] { return cached }
+        let base = folder.appendingPathComponent(vendor)
+        for ext in ["png", "jpg", "jpeg", "tiff", "icns"] {
+            let url = base.appendingPathExtension(ext)
+            if let img = NSImage(contentsOf: url) {
+                cache[vendor] = img
+                return img
+            }
+        }
+        return nil
+    }
+
+    func invalidate() { cache.removeAll() }
+}
+
 // MARK: - Мелкие вью
 
 func makeLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) -> NSTextField {
@@ -291,10 +321,25 @@ final class GlyphView: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
         wantsLayer = true
         let c = Palette.vendor(plugin.vendor)
-        layer?.backgroundColor = c.withAlphaComponent(0.18).cgColor
         layer?.cornerRadius = size * 0.26
         layer?.borderWidth = 1
-        layer?.borderColor = c.withAlphaComponent(0.5).cgColor
+        layer?.borderColor = c.withAlphaComponent(0.45).cgColor
+        if let grad = CAGradientLayer() as CAGradientLayer? {
+            grad.colors = [c.withAlphaComponent(0.35).cgColor, c.withAlphaComponent(0.10).cgColor]
+            grad.startPoint = CGPoint(x: 0, y: 1)
+            grad.endPoint = CGPoint(x: 1, y: 0)
+            grad.cornerRadius = size * 0.26
+            grad.frame = NSRect(x: 0, y: 0, width: size, height: size)
+            layer?.insertSublayer(grad, at: 0)
+        }
+
+        if let img = LogoStore.shared.logo(for: plugin.vendor) {
+            let iv = NSImageView(image: img)
+            iv.imageScaling = .scaleProportionallyUpOrDown
+            iv.frame = NSRect(x: size * 0.16, y: size * 0.16, width: size * 0.68, height: size * 0.68)
+            addSubview(iv)
+            return
+        }
         let initials = GlyphView.initials(of: plugin.vendor)
         let label = NSTextField(labelWithString: initials)
         label.font = .systemFont(ofSize: size * (initials.count > 1 ? 0.34 : 0.42), weight: .bold)
@@ -677,6 +722,16 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             l.translatesAutoresizingMaskIntoConstraints = false
             footer.addSubview(l)
         }
+        let logosBtn = NSButton(title: "Логотипы", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
+        logosBtn.bezelStyle = .inline
+        logosBtn.controlSize = .small
+        logosBtn.font = .systemFont(ofSize: 11)
+        logosBtn.toolTip = "Открыть папку логотипов производителей"
+        logosBtn.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(logosBtn)
+        ButtonProxy.shared.actions[logosBtn] = {
+            NSWorkspace.shared.open(LogoStore.shared.folder)
+        }
 
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8),
@@ -691,7 +746,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             countLabel.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
             countLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             statusLabel.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
-            statusLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
+            statusLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            logosBtn.trailingAnchor.constraint(equalTo: statusLabel.leadingAnchor, constant: -10),
+            logosBtn.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
         ])
 
         // детальная панель
