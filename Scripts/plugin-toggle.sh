@@ -27,9 +27,12 @@ case "$MODE" in
     kind="$(kind_of "$ORIG")"
     name="$(basename "$ORIG")"
     mkdir -p "$DIS/$kind"
+    if [ -e "$DIS/$kind/$name" ] || [ -L "$DIS/$kind/$name" ]; then
+      echo "ERR|такой плагин уже выключен"
+      exit 0
+    fi
     if mv "$ORIG" "$DIS/$kind/$name" 2>/dev/null; then
-      grep -v -F "$(printf '%s\t%s' "$kind" "$ORIG")" "$MANIFEST" > "$MANIFEST.tmp" 2>/dev/null
-      mv "$MANIFEST.tmp" "$MANIFEST" 2>/dev/null
+      /usr/bin/awk -F'\t' -v k="$kind" -v p="$ORIG" '!($1==k && $2==p)' "$MANIFEST" > "$MANIFEST.tmp" 2>/dev/null && mv "$MANIFEST.tmp" "$MANIFEST" 2>/dev/null
       printf '%s\t%s\n' "$kind" "$ORIG" >> "$MANIFEST"
       echo "OK|выключен"
     else
@@ -44,8 +47,7 @@ case "$MODE" in
     if [ ! -e "$stored" ] && [ ! -L "$stored" ]; then echo "ERR|нет выключенной копии"; exit 0; fi
     mkdir -p "$(dirname "$ORIG")"
     if mv "$stored" "$ORIG" 2>/dev/null; then
-      grep -v -F "$(printf '%s\t%s' "$kind" "$ORIG")" "$MANIFEST" > "$MANIFEST.tmp" 2>/dev/null
-      mv "$MANIFEST.tmp" "$MANIFEST" 2>/dev/null
+      /usr/bin/awk -F'\t' -v k="$kind" -v p="$ORIG" '!($1==k && $2==p)' "$MANIFEST" > "$MANIFEST.tmp" 2>/dev/null && mv "$MANIFEST.tmp" "$MANIFEST" 2>/dev/null
       echo "OK|включён"
     else
       echo "ERR|не удалось включить"

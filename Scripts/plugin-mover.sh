@@ -9,8 +9,9 @@
 
 MODE="${1:-list}"
 EXT="${2:-$HOME/Music/PluginVault}"
-QUEUE="/tmp/dsh-plugin-mover.queue"
-LIST="/tmp/dsh-plugin-mover.list"
+QUEUE="$HOME/Library/Application Support/PluginVault/mover.queue"
+LIST="$HOME/Library/Application Support/PluginVault/mover.list"
+mkdir -p "$HOME/Library/Application Support/PluginVault"; chmod 700 "$HOME/Library/Application Support/PluginVault" 2>/dev/null
 
 realpath_of() {
   /usr/bin/perl -MCwd=realpath -e 'print realpath($ARGV[0]) if -e $ARGV[0]' "$1" 2>/dev/null
@@ -99,10 +100,24 @@ case "$MODE" in
       [ "$kind" = "Components" ] && continue
       dst="$EXT/$kind/$name"
       [ -e "$dst" ] || { echo "ERR|$name — копии нет"; err_n=$((err_n+1)); continue; }
-      if rm -rf "$src" 2>/dev/null && ln -s "$dst" "$src" 2>/dev/null; then
-        done_n=$((done_n+1))
+      case "$kind" in VST3|VST) ;; *) echo "ERR|$name — недопустимый тип"; err_n=$((err_n+1)); continue ;; esac
+      case "$src" in
+        /Library/Audio/Plug-Ins/*|"$HOME"/Library/Audio/Plug-Ins/*) ;;
+        *) echo "ERR|$name — путь вне каталогов плагинов"; err_n=$((err_n+1)); continue ;;
+      esac
+      case "$dst" in "$EXT"/*) ;; *) echo "ERR|$name — цель вне хранилища"; err_n=$((err_n+1)); continue ;; esac
+      backup="$src.__vault_backup__"
+      if mv "$src" "$backup" 2>/dev/null; then
+        if ln -s "$dst" "$src" 2>/dev/null; then
+          rm -rf "$backup" 2>/dev/null
+          done_n=$((done_n+1))
+        else
+          mv "$backup" "$src" 2>/dev/null
+          echo "ERR|$name — не удалось создать ссылку, оригинал восстановлен"
+          err_n=$((err_n+1))
+        fi
       else
-        echo "ERR|$name — не удалось заменить"
+        echo "ERR|$name — нет прав"
         err_n=$((err_n+1))
       fi
     done < "$QUEUE"

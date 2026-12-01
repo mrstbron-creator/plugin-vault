@@ -55,7 +55,7 @@ func scanPlugins(full: Bool = false) -> [Plugin] {
     var result: [Plugin] = []
     for line in out.split(separator: "\n") {
         let f = line.components(separatedBy: "\t")
-        guard f.count >= 11 else { continue }
+        guard f.count >= 14 else { continue }
         result.append(Plugin(id: f[1], name: f[0], path: f[1], format: f[2], vendor: f[3],
                              category: f[4], sizeKB: Int(f[5]) ?? 0, version: f[6],
                              bundleID: f[7], arch: f[8], modified: f[9], link: f[10],
@@ -95,6 +95,7 @@ final class AppModel {
     var selection = Set<String>()
     var libraryFilter: String? = nil
     var changedIDs: Set<String> = []
+    private var scanGeneration = 0
     var onChange: (() -> Void)?
 
     var filtered: [Plugin] {
@@ -129,11 +130,15 @@ final class AppModel {
 
     var selected: [Plugin] { plugins.filter { selection.contains($0.id) } }
 
-    var duplicateNames: Set<String> {
+    private var dupCache: Set<String> = []
+
+    private func rebuildDupCache() {
         var counts: [String: Int] = [:]
         for p in plugins { counts[p.baseName, default: 0] += 1 }
-        return Set(counts.filter { $0.value > 1 }.keys)
+        dupCache = Set(counts.filter { $0.value > 1 }.keys)
     }
+
+    var duplicateNames: Set<String> { dupCache }
     var duplicatesCount: Int { plugins.filter { duplicateNames.contains($0.baseName) }.count }
     var disabledCount: Int { plugins.filter { !$0.enabled }.count }
     var brokenCount: Int { plugins.filter { $0.broken }.count }
@@ -142,8 +147,24 @@ final class AppModel {
 
     func toggle(_ p: Plugin) {
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = shellRun("/bin/bash", [VaultPaths.toggle, p.enabled ? "disable" : "enable", p.path])
-            DispatchQueue.main.async { self.scan { } }
+            let target = p.isLinked && p.enabled ? p.link : p.path
+            let (_, out) = shellRun("/bin/bash", [VaultPaths.toggle, p.enabled ? "disable" : "enable", target])
+            let ok = out.contains("OK|")
+            DispatchQueue.main.async {
+                guard ok else { self.onChange?(); return }
+                if let i = self.plugins.firstIndex(where: { $0.id == p.id }) {
+                    let old = self.plugins[i]
+                    let kind = old.format == "AU" ? "Components" : old.format
+                    let disabledPath = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                        .appendingPathComponent("PluginVault/Disabled/\(kind)/\(old.name)").path
+                    self.plugins[i] = Plugin(id: old.id, name: old.name, path: old.path, format: old.format,
+                                             vendor: old.vendor, category: old.category, sizeKB: old.sizeKB,
+                                             version: old.version, bundleID: old.bundleID, arch: old.arch,
+                                             modified: old.modified, link: old.link, enabled: !old.enabled,
+                                             stored: old.enabled ? disabledPath : old.path, broken: old.broken)
+                }
+                self.onChange?()
+            }
         }
     }
 
@@ -179,6 +200,7 @@ final class AppModel {
     private func computeChanges(_ list: [Plugin]) -> Set<String> {
         let old = loadHistory()
         var changed = Set<String>()
+        if old.isEmpty { return changed }
         for p in list {
             let key = p.name + "|" + p.format + "|" + p.path
             if let v = old[key] {
@@ -202,11 +224,15 @@ final class AppModel {
     }
 
     func scan(full: Bool = false, completion: @escaping () -> Void) {
+        scanGeneration += 1
+        let gen = scanGeneration
         DispatchQueue.global(qos: .userInitiated).async {
             let found = scanPlugins(full: full)
             DispatchQueue.main.async {
+                guard gen == self.scanGeneration else { return }
                 self.changedIDs = self.computeChanges(found)
                 self.plugins = found
+                self.rebuildDupCache()
                 self.saveHistory(self.snapshot(of: found))
                 self.selection = self.selection.filter { id in found.contains { $0.id == id } }
                 completion()
@@ -222,20 +248,33 @@ final class AppModel {
         }
     }
 
-    func deleteSelected(completion: @escaping (String) -> Void) {
-        let paths = selected.map(\.path)
-        guard !paths.isEmpty else { completion("Ничего не выбрано"); return }
+    func deleteSelected(completion: @escaping (String, [String]) -> Void) {
+        let items = selected
+        guard !items.isEmpty else { completion("Ничего не выбрано", []); return }
         let tmp = NSTemporaryDirectory() + "vault-delete.txt"
-        try? paths.joined(separator: "\n").appending("\n").write(toFile: tmp, atomically: true, encoding: .utf8)
+        let body = items.map { ($0.enabled ? $0.path : $0.stored) + "\t" + $0.path }.joined(separator: "\n") + "\n"
+        try? body.write(toFile: tmp, atomically: true, encoding: .utf8)
         DispatchQueue.global(qos: .userInitiated).async {
             let (_, out) = shellRun("/bin/bash", [VaultPaths.deleter, tmp])
             let lines = out.split(separator: "\n").map(String.init)
             let ok = lines.filter { $0.hasPrefix("OK|") }.count
-            let fail = lines.filter { $0.hasPrefix("FAIL|") }.count
+            let failLines = lines.filter { $0.hasPrefix("FAIL|") }
+            let trash = lines.filter { $0.hasSuffix("в Корзину") }.count
+            let folder = ok - trash
             DispatchQueue.main.async {
                 self.selection.removeAll()
-                completion("В Корзину: \(ok)" + (fail > 0 ? ", не удалось: \(fail)" : ""))
-                self.scan { }
+                var msg = "Удалено: \(ok)"
+                if trash > 0 { msg += " (в Корзину: \(trash))" }
+                if folder > 0 { msg += " (в папку удалённых: \(folder))" }
+                if !failLines.isEmpty { msg += " · не удалось: \(failLines.count)" }
+                let failed = failLines.compactMap { line -> String? in
+                    let parts = line.split(separator: "|", maxSplits: 2).map(String.init)
+                    return parts.count > 1 ? parts[1] : nil
+                }
+                let gone = Set(items.map(\.id))
+                self.plugins.removeAll { gone.contains($0.id) && !failed.contains($0.path) }
+                completion(msg, failed)
+                self.onChange?()
             }
         }
     }
@@ -248,15 +287,22 @@ final class AppModel {
                 DispatchQueue.main.async { completion("Переносить нечего — все плагины уже на диске") }
                 return
             }
-            let cmd = "/bin/bash \(VaultPaths.mover.shellQuoted) finish \(target.shellQuoted)"
-            let esc = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-            let (code, _) = shellRun("/usr/bin/osascript", ["-e", "do shell script \"\(esc)\" with administrator privileges"])
+            let tmpScript = "/tmp/vault-move-\(UUID().uuidString).sh"
+            let body = "#!/bin/bash\nTARGET=\(shQuote(target))\nexec /bin/bash \(shQuote(VaultPaths.mover)) finish \"$TARGET\"\n"
+            try? body.write(toFile: tmpScript, atomically: true, encoding: .utf8)
+            chmod(tmpScript, 0o700)
+            let (code, _) = shellRun("/usr/bin/osascript", ["-e", "do shell script \"/bin/bash \(tmpScript)\" with administrator privileges"])
+            try? FileManager.default.removeItem(atPath: tmpScript)
             DispatchQueue.main.async {
                 completion(code == 0 ? "Перенесено на диск: \(count)" : "Перенос отменён")
                 self.repairAU { self.scan { } }
             }
         }
     }
+}
+
+func shQuote(_ s: String) -> String {
+    "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
 extension String {
@@ -894,9 +940,24 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         alert.addButton(withTitle: "Удалить в Корзину")
         alert.addButton(withTitle: "Отмена")
         if alert.runModal() == .alertFirstButtonReturn {
-            model.deleteSelected { [weak self] msg in
-                self?.statusLabel.stringValue = msg
-                self?.reload()
+            model.deleteSelected { [weak self] msg, failed in
+                guard let self else { return }
+                self.statusLabel.stringValue = msg
+                self.reload()
+                if !failed.isEmpty {
+                    let a2 = NSAlert()
+                    a2.messageText = "Часть плагинов не удалилась"
+                    a2.informativeText = "Этим файлам нужны права администратора (\(failed.count) шт).\nУдалить их навсегда без Корзины?"
+                    a2.addButton(withTitle: "Удалить навсегда")
+                    a2.addButton(withTitle: "Оставить")
+                    if a2.runModal() == .alertFirstButtonReturn {
+                        let cmd = failed.map { "/bin/rm -rf " + $0.shellQuoted + "; " }.joined()
+                        let esc = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                        _ = shellRun("/usr/bin/osascript", ["-e", "do shell script \"\(esc)\" with administrator privileges"])
+                        self.statusLabel.stringValue = "Удалено с правами администратора: \(failed.count)"
+                        self.model.scan { [weak self] in self?.reload() }
+                    }
+                }
             }
         }
     }

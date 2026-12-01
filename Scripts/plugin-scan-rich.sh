@@ -123,7 +123,7 @@ emit() {
 
 while IFS= read -r p; do
   case "$p" in
-    /System/*|/private/*|*/.Trash/*|*/.Trashes/*|*/Caches/*|*PluginVault/Disabled*|*/PLAGIN/_removed/*|*PluginVault-Removed*) continue ;;
+    /System/*|/private/*|*/.Trash/*|*/.Trashes/*|*/Caches/*|*PluginVault/Disabled*|*PluginVault/Deleted*|*/PLAGIN/_removed/*|*PluginVault-Removed*) continue ;;
     *"/Contents/PlugIns/"*|*".bundle/Contents/"*) continue ;;
   esac
   [ -L "$p" ] && continue
