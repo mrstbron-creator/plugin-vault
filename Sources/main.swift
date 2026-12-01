@@ -1,0 +1,933 @@
+import Cocoa
+
+// MARK: - Модель данных
+
+struct Plugin: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let path: String
+    let format: String
+    let vendor: String
+    let category: String
+    let sizeKB: Int
+    let version: String
+    let bundleID: String
+    let arch: String
+    let modified: String
+    let link: String
+    let enabled: Bool
+    let stored: String
+
+    var sizeText: String {
+        if sizeKB >= 1_048_576 { return String(format: "%.1f ГБ", Double(sizeKB) / 1_048_576.0) }
+        if sizeKB >= 1024 { return "\(sizeKB / 1024) МБ" }
+        return "\(sizeKB) КБ"
+    }
+    var isLinked: Bool { link != "-" }
+    var baseName: String { (name as NSString).deletingPathExtension.lowercased() }
+    var shortPath: String { path.replacingOccurrences(of: NSHomeDirectory(), with: "~") }
+}
+
+enum VaultPaths {
+    static var resources: String { Bundle.main.resourcePath ?? "" }
+    static var scan: String { resources + "/plugin-scan-rich.sh" }
+    static var mover: String { resources + "/plugin-mover.sh" }
+    static var deleter: String { resources + "/plugin-delete.sh" }
+    static var toggle: String { resources + "/plugin-toggle.sh" }
+}
+
+func shellRun(_ launch: String, _ args: [String]) -> (Int32, String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: launch)
+    p.arguments = args
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = Pipe()
+    do { try p.run() } catch { return (-1, "") }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+}
+
+func scanPlugins(full: Bool = false) -> [Plugin] {
+    let (_, out) = shellRun("/bin/bash", [VaultPaths.scan, full ? "full" : "fast"])
+    var result: [Plugin] = []
+    for line in out.split(separator: "\n") {
+        let f = line.components(separatedBy: "\t")
+        guard f.count >= 11 else { continue }
+        result.append(Plugin(id: f[1], name: f[0], path: f[1], format: f[2], vendor: f[3],
+                             category: f[4], sizeKB: Int(f[5]) ?? 0, version: f[6],
+                             bundleID: f[7], arch: f[8], modified: f[9], link: f[10],
+                             enabled: (Int(f[11]) ?? 1) == 1, stored: f[12]))
+    }
+    return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+}
+
+// MARK: - Цвета
+
+enum Palette {
+    static let accent = NSColor(srgbRed: 0.48, green: 0.36, blue: 0.98, alpha: 1)
+    static func vendor(_ v: String) -> NSColor {
+        let list: [NSColor] = [
+            NSColor(srgbRed: 0.36, green: 0.62, blue: 0.98, alpha: 1),
+            NSColor(srgbRed: 0.98, green: 0.55, blue: 0.32, alpha: 1),
+            NSColor(srgbRed: 0.40, green: 0.80, blue: 0.55, alpha: 1),
+            NSColor(srgbRed: 0.85, green: 0.40, blue: 0.70, alpha: 1),
+            NSColor(srgbRed: 0.95, green: 0.72, blue: 0.25, alpha: 1),
+            NSColor(srgbRed: 0.45, green: 0.75, blue: 0.90, alpha: 1)
+        ]
+        var h = 5381
+        for u in v.unicodeScalars { h = ((h << 5) &+ h) &+ Int(u.value) }
+        return list[abs(h) % list.count]
+    }
+}
+
+// MARK: - Состояние
+
+final class AppModel {
+    var plugins: [Plugin] = []
+    var search = ""
+    var category: String?
+    var format: String?
+    var vendor: String?
+    var selection = Set<String>()
+    var libraryFilter: String? = nil
+    var onChange: (() -> Void)?
+
+    var filtered: [Plugin] {
+        plugins.filter { p in
+            if let c = category, p.category != c { return false }
+            if let f = format, p.format != f { return false }
+            if let v = vendor, p.vendor != v { return false }
+            if libraryFilter == "disabled" && p.enabled { return false }
+            if libraryFilter == "duplicates" && !duplicateNames.contains(p.baseName) { return false }
+            if !search.isEmpty {
+                let q = search.lowercased()
+                if !(p.name.lowercased().contains(q) || p.vendor.lowercased().contains(q) || p.path.lowercased().contains(q)) { return false }
+            }
+            return true
+        }
+    }
+
+    var categories: [(String, Int)] { count(\.category, ["Effect", "Instrument", "MIDI", "Utility"]) }
+    var formats: [(String, Int)] { count(\.format, ["AU", "VST3", "VST", "AAX"]) }
+    var vendors: [(String, Int)] {
+        Dictionary(grouping: plugins, by: \.vendor).map { ($0.key, $0.value.count) }
+            .sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
+    }
+
+    private func count(_ kp: KeyPath<Plugin, String>, _ order: [String]) -> [(String, Int)] {
+        let g = Dictionary(grouping: plugins, by: { $0[keyPath: kp] })
+        return order.compactMap { k in g[k].map { (k, $0.count) } }
+    }
+
+    var selected: [Plugin] { plugins.filter { selection.contains($0.id) } }
+
+    var duplicateNames: Set<String> {
+        var counts: [String: Int] = [:]
+        for p in plugins { counts[p.baseName, default: 0] += 1 }
+        return Set(counts.filter { $0.value > 1 }.keys)
+    }
+    var duplicatesCount: Int { plugins.filter { duplicateNames.contains($0.baseName) }.count }
+    var disabledCount: Int { plugins.filter { !$0.enabled }.count }
+
+    func toggle(_ p: Plugin) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = shellRun("/bin/bash", [VaultPaths.toggle, p.enabled ? "disable" : "enable", p.path])
+            DispatchQueue.main.async { self.scan { } }
+        }
+    }
+
+    func totalText(_ list: [Plugin]) -> String {
+        let kb = list.reduce(0) { $0 + $1.sizeKB }
+        if kb >= 1_048_576 { return String(format: "%.1f ГБ", Double(kb) / 1_048_576.0) }
+        return "\(kb / 1024) МБ"
+    }
+
+    func scan(full: Bool = false, completion: @escaping () -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = scanPlugins(full: full)
+            DispatchQueue.main.async {
+                self.plugins = found
+                self.selection = self.selection.filter { id in found.contains { $0.id == id } }
+                completion()
+                self.onChange?()
+            }
+        }
+    }
+
+    func repairAU(completion: @escaping () -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = shellRun("/bin/bash", [VaultPaths.mover, "repair"])
+            DispatchQueue.main.async { completion() }
+        }
+    }
+
+    func deleteSelected(completion: @escaping (String) -> Void) {
+        let paths = selected.map(\.path)
+        guard !paths.isEmpty else { completion("Ничего не выбрано"); return }
+        let tmp = NSTemporaryDirectory() + "vault-delete.txt"
+        try? paths.joined(separator: "\n").appending("\n").write(toFile: tmp, atomically: true, encoding: .utf8)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let (_, out) = shellRun("/bin/bash", [VaultPaths.deleter, tmp])
+            let lines = out.split(separator: "\n").map(String.init)
+            let ok = lines.filter { $0.hasPrefix("OK|") }.count
+            let fail = lines.filter { $0.hasPrefix("FAIL|") }.count
+            DispatchQueue.main.async {
+                self.selection.removeAll()
+                completion("В Корзину: \(ok)" + (fail > 0 ? ", не удалось: \(fail)" : ""))
+                self.scan { }
+            }
+        }
+    }
+
+    func moveToVault(target: String, completion: @escaping (String) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let (_, prep) = shellRun("/bin/bash", [VaultPaths.mover, "prepare", target])
+            let count = prep.split(separator: "\n").first { $0.hasPrefix("COUNT=") }.map { Int($0.dropFirst(6)) ?? 0 } ?? 0
+            if count == 0 {
+                DispatchQueue.main.async { completion("Переносить нечего — все плагины уже на диске") }
+                return
+            }
+            let cmd = "/bin/bash \(VaultPaths.mover.shellQuoted) finish \(target.shellQuoted)"
+            let esc = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            let (code, _) = shellRun("/usr/bin/osascript", ["-e", "do shell script \"\(esc)\" with administrator privileges"])
+            DispatchQueue.main.async {
+                completion(code == 0 ? "Перенесено на диск: \(count)" : "Перенос отменён")
+                self.repairAU { self.scan { } }
+            }
+        }
+    }
+}
+
+extension String {
+    var shellQuoted: String {
+        "\"" + replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+}
+
+// MARK: - Мелкие вью
+
+func makeLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) -> NSTextField {
+    let l = NSTextField(labelWithString: text)
+    l.font = .systemFont(ofSize: size, weight: weight)
+    l.textColor = color
+    l.lineBreakMode = .byTruncatingTail
+    return l
+}
+
+func badge(_ text: String, color: NSColor) -> NSTextField {
+    let l = NSTextField(labelWithString: " " + text + " ")
+    l.font = .systemFont(ofSize: 10, weight: .semibold)
+    l.textColor = color
+    l.wantsLayer = true
+    l.layer?.backgroundColor = color.withAlphaComponent(0.16).cgColor
+    l.layer?.cornerRadius = 4
+    l.sizeToFit()
+    return l
+}
+
+final class GlyphView: NSView {
+    init(plugin: Plugin, size: CGFloat) {
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        wantsLayer = true
+        let c = Palette.vendor(plugin.vendor)
+        layer?.backgroundColor = c.withAlphaComponent(0.18).cgColor
+        layer?.cornerRadius = size * 0.26
+        layer?.borderWidth = 1
+        layer?.borderColor = c.withAlphaComponent(0.5).cgColor
+        let iv = NSImageView()
+        let symbol = plugin.category == "Instrument" ? "pianokeys" : (plugin.category == "MIDI" ? "pianokeys.inverse" : "slider.horizontal.3")
+        iv.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        iv.contentTintColor = c
+        iv.frame = NSRect(x: size * 0.24, y: size * 0.24, width: size * 0.52, height: size * 0.52)
+        addSubview(iv)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+// MARK: - Сайдбар
+
+final class SidebarRow: NSView {
+    let key: String
+    var isActive = false { didSet { needsDisplay = true } }
+    private let titleLabel: NSTextField
+    private let countLabel: NSTextField
+    private let iconView: NSImageView
+    private let onClick: () -> Void
+
+    init(icon: String, title: String, count: Int, tint: NSColor, key: String, onClick: @escaping () -> Void) {
+        self.key = key
+        self.onClick = onClick
+        self.titleLabel = makeLabel(title, size: 12, weight: .medium)
+        self.countLabel = makeLabel("\(count)", size: 10, weight: .medium, color: .secondaryLabelColor)
+        self.iconView = NSImageView()
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        iconView.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+        iconView.contentTintColor = tint
+        iconView.frame = NSRect(x: 8, y: 4, width: 16, height: 16)
+        addSubview(iconView)
+        titleLabel.frame = NSRect(x: 30, y: 3, width: 150, height: 18)
+        addSubview(titleLabel)
+        countLabel.alignment = .right
+        countLabel.frame = NSRect(x: 170, y: 4, width: 34, height: 16)
+        addSubview(countLabel)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        iconView.frame = NSRect(x: 8, y: (bounds.height - 16) / 2, width: 16, height: 16)
+        titleLabel.frame = NSRect(x: 30, y: (bounds.height - 18) / 2, width: bounds.width - 74, height: 18)
+        countLabel.frame = NSRect(x: bounds.width - 44, y: (bounds.height - 16) / 2, width: 34, height: 16)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isActive {
+            Palette.accent.withAlphaComponent(0.85).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+            titleLabel.textColor = .white
+            countLabel.textColor = .white.withAlphaComponent(0.8)
+        } else {
+            titleLabel.textColor = .labelColor
+            countLabel.textColor = .secondaryLabelColor
+        }
+        super.draw(dirtyRect)
+    }
+
+    override func mouseDown(with event: NSEvent) { onClick() }
+}
+
+final class SidebarView: NSView {
+    private let model: AppModel
+    private let stack = NSStackView()
+    private var rows: [SidebarRow] = []
+    private let onSelect: () -> Void
+
+    init(model: AppModel, onSelect: @escaping () -> Void) {
+        self.model = model
+        self.onSelect = onSelect
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 1).cgColor
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = stack
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func rebuild() {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        rows.removeAll()
+
+        addHeader("БИБЛИОТЕКА")
+        addRow(icon: "square.stack.3d.up", title: "Все плагины", count: model.plugins.count, tint: .white)
+        addRow(icon: "doc.on.doc", title: "Дубликаты", count: model.duplicatesCount, tint: .systemOrange)
+        addRow(icon: "eye.slash", title: "Выключенные", count: model.disabledCount, tint: .systemGray)
+
+        addHeader("КАТЕГОРИИ")
+        for (name, count) in model.categories {
+            addRow(icon: iconForCategory(name), title: name, count: count, tint: Palette.accent)
+        }
+        addHeader("ФОРМАТЫ")
+        for (name, count) in model.formats {
+            addRow(icon: "square.stack.3d.up", title: name, count: count, tint: .systemCyan)
+        }
+        addHeader("ПРОИЗВОДИТЕЛИ")
+        for (name, count) in model.vendors {
+            addRow(icon: "building.2", title: name, count: count, tint: Palette.vendor(name))
+        }
+
+        refreshSelection()
+    }
+
+    private func iconForCategory(_ c: String) -> String {
+        switch c {
+        case "Effect": return "waveform"
+        case "Instrument": return "pianokeys"
+        case "MIDI": return "pianokeys.inverse"
+        default: return "wrench.and.screwdriver"
+        }
+    }
+
+    private func addHeader(_ text: String) {
+        let l = makeLabel(text, size: 10, weight: .bold, color: .secondaryLabelColor)
+        let box = NSView()
+        box.addSubview(l)
+        l.frame = NSRect(x: 8, y: 2, width: 200, height: 14)
+        box.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(box)
+        box.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+
+    private func addRow(icon: String, title: String, count: Int, tint: NSColor) {
+        let row = SidebarRow(icon: icon, title: title, count: count, tint: tint, key: title) { [weak self] in
+            guard let self else { return }
+            self.model.category = nil; self.model.format = nil; self.model.vendor = nil; self.model.libraryFilter = nil
+            if title == "Все плагины" {
+                // ничего не фильтруем
+            } else if title == "Дубликаты" {
+                self.model.libraryFilter = "duplicates"
+            } else if title == "Выключенные" {
+                self.model.libraryFilter = "disabled"
+            } else if self.model.categories.contains(where: { $0.0 == title }) {
+                self.model.category = title
+            } else if self.model.formats.contains(where: { $0.0 == title }) {
+                self.model.format = title
+            } else if self.model.vendors.contains(where: { $0.0 == title }) {
+                self.model.vendor = title
+            }
+            self.refreshSelection()
+            self.onSelect()
+        }
+        row.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(row)
+        row.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        rows.append(row)
+    }
+
+    private func refreshSelection() {
+        for r in rows {
+            var active = (model.category == r.key || model.format == r.key || model.vendor == r.key)
+            if r.key == "Все плагины" && model.category == nil && model.format == nil && model.vendor == nil && model.libraryFilter == nil { active = true }
+            if r.key == "Дубликаты" && model.libraryFilter == "duplicates" { active = true }
+            if r.key == "Выключенные" && model.libraryFilter == "disabled" { active = true }
+            r.isActive = active
+        }
+    }
+}
+
+// MARK: - Строка таблицы
+
+final class PluginRowView: NSTableCellView {
+    private let glyph: NSView
+    private let toggle: NSButton
+    private let nameLabel = makeLabel("", size: 13, weight: .semibold)
+    private let vendorLabel = makeLabel("", size: 11, color: .secondaryLabelColor)
+    private let formatBadge = makeLabel("", size: 10, weight: .semibold, color: Palette.accent)
+    private let sizeLabel = makeLabel("", size: 11, color: .secondaryLabelColor)
+    private let stateLabel = makeLabel("", size: 10, color: .tertiaryLabelColor)
+
+    init(plugin: Plugin, onToggle: @escaping () -> Void) {
+        self.glyph = GlyphView(plugin: plugin, size: 36)
+        self.toggle = NSButton(checkboxWithTitle: "", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
+        super.init(frame: .zero)
+        toggle.state = plugin.enabled ? .on : .off
+        toggle.toolTip = plugin.enabled ? "Выключить плагин" : "Включить плагин"
+        ButtonProxy.shared.actions[toggle] = onToggle
+        addSubview(toggle)
+        addSubview(glyph)
+        addSubview(nameLabel)
+        addSubview(vendorLabel)
+        addSubview(formatBadge)
+        addSubview(sizeLabel)
+        addSubview(stateLabel)
+
+        nameLabel.stringValue = plugin.name
+        nameLabel.alphaValue = plugin.enabled ? 1 : 0.5
+        vendorLabel.stringValue = plugin.vendor + "  ·  " + plugin.modified
+        formatBadge.stringValue = plugin.format
+        formatBadge.wantsLayer = true
+        formatBadge.layer?.cornerRadius = 4
+        sizeLabel.stringValue = plugin.sizeText
+        sizeLabel.alignment = .right
+        if !plugin.enabled {
+            stateLabel.stringValue = "выключен"
+            stateLabel.textColor = .systemOrange
+        } else if plugin.isLinked {
+            stateLabel.stringValue = "на диске"
+            stateLabel.textColor = .systemGreen
+        } else {
+            stateLabel.stringValue = "в системе"
+            stateLabel.textColor = .tertiaryLabelColor
+        }
+        stateLabel.alignment = .right
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        toggle.frame = NSRect(x: 8, y: (bounds.height - 16) / 2, width: 16, height: 16)
+        glyph.frame = NSRect(x: 32, y: (bounds.height - 36) / 2, width: 36, height: 36)
+        nameLabel.frame = NSRect(x: 78, y: bounds.height / 2 + 2, width: bounds.width - 250, height: 17)
+        vendorLabel.frame = NSRect(x: 78, y: bounds.height / 2 - 18, width: bounds.width - 270, height: 15)
+        formatBadge.frame = NSRect(x: bounds.width - 168, y: bounds.height / 2 + 2, width: 60, height: 16)
+        sizeLabel.frame = NSRect(x: bounds.width - 168, y: bounds.height / 2 - 18, width: 60, height: 15)
+        stateLabel.frame = NSRect(x: bounds.width - 104, y: bounds.height / 2 - 8, width: 92, height: 14)
+    }
+}
+
+// MARK: - Главный контроллер
+
+final class ThreePaneSplit: NSSplitView {
+    private var didInit = false
+    override func layout() {
+        super.layout()
+        if !didInit && bounds.width > 500 && subviews.count == 3 {
+            didInit = true
+            setPosition(230, ofDividerAt: 0)
+            setPosition(bounds.width - 340, ofDividerAt: 1)
+        }
+    }
+}
+
+final class MainWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSSplitViewDelegate {
+    private let model = AppModel()
+    private let table = NSTableView()
+    private var sidebar: SidebarView!
+    private var detailContainer: NSView!
+    private var splitView: NSSplitView?
+    private var progress: NSProgressIndicator?
+    private var statusLabel: NSTextField!
+    private var countLabel: NSTextField!
+    private var searchField: NSSearchField!
+
+    convenience init() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 780),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = "Plugin Vault"
+        window.center()
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.minSize = NSSize(width: 1000, height: 620)
+        self.init(window: window)
+        buildUI()
+        model.onChange = { [weak self] in self?.reload() }
+        startScanUI("Сканирую…")
+        model.repairAU { [weak self] in
+            guard let self else { return }
+            self.model.scan { [weak self] in self?.stopScanUI() }
+        }
+    }
+
+    private func buildUI() {
+        guard let window, let content = window.contentView else { return }
+
+        sidebar = SidebarView(model: model) { [weak self] in self?.reload() }
+
+        let listPane = NSView()
+        listPane.wantsLayer = true
+        listPane.layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 1).cgColor
+
+        // верхняя панель: поиск + кнопки-иконки (стек, наложения невозможны)
+        searchField = NSSearchField()
+        searchField.placeholderString = "Поиск плагина, бренда или пути"
+        searchField.delegate = self
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        searchField.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+
+        let scanBtn = makeIconButton("arrow.clockwise", tooltip: "Сканировать весь Mac (быстро, через Spotlight)") { [weak self] in self?.doScan() }
+        let fullBtn = makeIconButton("magnifyingglass", tooltip: "Полное сканирование: обойти все диски и папки (дольше, но находит всё)") { [weak self] in self?.doFullScan() }
+        let moveBtn = makeIconButton("externaldrive", tooltip: "Перенести VST3/VST на внешний диск") { [weak self] in self?.doMove() }
+        let selBtn = makeIconButton("checkmark.circle", tooltip: "Выбрать все в списке") { [weak self] in self?.selectAllRows() }
+        let delBtn = makeIconButton("trash", tooltip: "Удалить выбранные в Корзину") { [weak self] in self?.doDelete() }
+        delBtn.contentTintColor = .systemRed
+
+        let bar = NSStackView(views: [searchField, scanBtn, fullBtn, moveBtn, selBtn, delBtn])
+        bar.orientation = .horizontal
+        bar.spacing = 8
+        bar.alignment = .centerY
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        listPane.addSubview(bar)
+
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: listPane.topAnchor, constant: 10),
+            bar.leadingAnchor.constraint(equalTo: listPane.leadingAnchor, constant: 12),
+            bar.trailingAnchor.constraint(equalTo: listPane.trailingAnchor, constant: -12),
+            bar.heightAnchor.constraint(equalToConstant: 30)
+        ])
+
+        // таблица
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        listPane.addSubview(scroll)
+
+        table.dataSource = self
+        table.delegate = self
+        table.headerView = nil
+        table.rowHeight = 56
+        table.allowsMultipleSelection = true
+        table.backgroundColor = .clear
+        table.selectionHighlightStyle = .regular
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
+        col.resizingMask = .autoresizingMask
+        table.addTableColumn(col)
+        scroll.documentView = table
+
+        let footer = NSView()
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        listPane.addSubview(footer)
+        countLabel = makeLabel("", size: 11, color: .secondaryLabelColor)
+        statusLabel = makeLabel("", size: 11, color: .secondaryLabelColor)
+        statusLabel.alignment = .right
+        for l in [countLabel!, statusLabel!] {
+            l.translatesAutoresizingMaskIntoConstraints = false
+            footer.addSubview(l)
+        }
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: listPane.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: listPane.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor),
+
+            footer.leadingAnchor.constraint(equalTo: listPane.leadingAnchor, constant: 14),
+            footer.trailingAnchor.constraint(equalTo: listPane.trailingAnchor, constant: -14),
+            footer.bottomAnchor.constraint(equalTo: listPane.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: 26),
+            countLabel.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+            countLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            statusLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
+        ])
+
+        // детальная панель
+        let detail = NSView()
+        detail.wantsLayer = true
+        detail.layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1).cgColor
+        detailContainer = detail
+
+        let split = ThreePaneSplit()
+        split.isVertical = true
+        split.dividerStyle = .thin
+        split.delegate = self
+        split.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.frame = NSRect(x: 0, y: 0, width: 230, height: 780)
+        listPane.frame = NSRect(x: 0, y: 0, width: 700, height: 780)
+        detail.frame = NSRect(x: 0, y: 0, width: 340, height: 780)
+        let panes: [NSView] = [sidebar, listPane, detail]
+        for v in panes {
+            v.autoresizingMask = [.width, .height]
+            split.addSubview(v)
+        }
+        split.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
+        split.setHoldingPriority(.defaultLow, forSubviewAt: 1)
+        split.setHoldingPriority(.defaultHigh, forSubviewAt: 2)
+        let bar2 = NSProgressIndicator()
+        bar2.style = .bar
+        bar2.isIndeterminate = true
+        bar2.controlSize = .small
+        bar2.isDisplayedWhenStopped = false
+        bar2.translatesAutoresizingMaskIntoConstraints = false
+        listPane.addSubview(bar2)
+        NSLayoutConstraint.activate([
+            bar2.leadingAnchor.constraint(equalTo: listPane.leadingAnchor),
+            bar2.trailingAnchor.constraint(equalTo: listPane.trailingAnchor),
+            bar2.bottomAnchor.constraint(equalTo: listPane.bottomAnchor),
+            bar2.heightAnchor.constraint(equalToConstant: 3)
+        ])
+        self.progress = bar2
+
+        content.addSubview(split)
+
+        NSLayoutConstraint.activate([
+            split.topAnchor.constraint(equalTo: content.topAnchor),
+            split.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            split.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            split.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        ])
+
+        self.splitView = split
+
+        showDetail(nil)
+    }
+
+    private func makeIconButton(_ symbol: String, tooltip: String, action: @escaping () -> Void) -> NSButton {
+        let img: NSImage = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
+            ?? NSImage(systemSymbolName: "questionmark.circle", accessibilityDescription: tooltip)
+            ?? NSImage()
+        let b = NSButton(image: img, target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
+        b.bezelStyle = .texturedRounded
+        b.toolTip = tooltip
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.setContentHuggingPriority(.required, for: .horizontal)
+        b.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        ButtonProxy.shared.actions[b] = action
+        return b
+    }
+
+    private func makeButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> NSButton {
+        let b = NSButton(title: " " + title, image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage(), target: nil, action: nil)
+        b.bezelStyle = .rounded
+        b.imagePosition = .imageLeading
+        b.font = .systemFont(ofSize: 12)
+        b.target = ButtonProxy.shared
+        b.action = #selector(ButtonProxy.fire)
+        ButtonProxy.shared.actions[b] = action
+        b.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        return b
+    }
+
+    // MARK: действия
+
+    private func startScanUI(_ text: String) {
+        statusLabel.stringValue = text
+        progress?.isHidden = false
+        progress?.startAnimation(nil)
+    }
+
+    private func stopScanUI() {
+        progress?.stopAnimation(nil)
+        progress?.isHidden = true
+        statusLabel.stringValue = "Готов: \(model.plugins.count) плагинов"
+    }
+
+    private func doScan() {
+        startScanUI("Сканирую…")
+        model.scan { [weak self] in self?.stopScanUI() }
+    }
+
+    private func doFullScan() {
+        startScanUI("Полное сканирование…")
+        model.scan(full: true) { [weak self] in self?.stopScanUI() }
+    }
+
+    private func selectAllRows() {
+        guard !model.filtered.isEmpty else { return }
+        table.selectRowIndexes(IndexSet(0..<model.filtered.count), byExtendingSelection: false)
+        tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+        statusLabel.stringValue = "Выбрано: \(model.selection.count) — можно удалить"
+    }
+
+    private func doMove() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Перенести сюда"
+        panel.message = "Выберите папку на диске, куда переносить плагины"
+        if panel.runModal() == .OK, let url = panel.url {
+            statusLabel.stringValue = "Копирую на диск…"
+            model.moveToVault(target: url.path) { [weak self] msg in
+                self?.statusLabel.stringValue = msg
+                self?.reload()
+            }
+        }
+    }
+
+    private func doDelete() {
+        guard !model.selection.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = "Удалить выбранные плагины?"
+        alert.informativeText = "Будет удалено: \(model.selection.count). Файлы переместятся в Корзину, ссылки в системных папках исчезнут."
+        alert.addButton(withTitle: "Удалить в Корзину")
+        alert.addButton(withTitle: "Отмена")
+        if alert.runModal() == .alertFirstButtonReturn {
+            model.deleteSelected { [weak self] msg in
+                self?.statusLabel.stringValue = msg
+                self?.reload()
+            }
+        }
+    }
+
+    func dumpState() {
+        print("DUMP rows=\(table.numberOfRows)")
+        print("DUMP filtered=\(model.filtered.count) plugins=\(model.plugins.count)")
+        print("DUMP duplicates=\(model.duplicatesCount) disabled=\(model.disabledCount)")
+        print("DUMP tableFrame=\(table.frame) scroll=\(table.enclosingScrollView?.frame ?? .zero)")
+        print("DUMP count=\(countLabel.stringValue) status=\(statusLabel.stringValue)")
+        if let sp = splitView {
+            print("DUMP split=\(sp.bounds)")
+            for (i, v) in sp.subviews.enumerated() { print("DUMP pane\(i)=\(v.frame)") }
+            sp.setPosition(300, ofDividerAt: 0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                for (idx, v) in sp.subviews.enumerated() { print("DUMP later", idx, v.frame) }
+            }
+        }
+        if let sf = searchField, let sp = sf.superview {
+            print("DUMP bar=\(sp.frame)")
+            for v in sp.subviews {
+                let hasImg = (v as? NSButton)?.image != nil
+                print("DUMP item=\(v.frame) \(String(describing: type(of: v))) image=\(hasImg)")
+            }
+        }
+        if let d = detailContainer { print("DUMP detail=\(d.frame)") }
+        if table.numberOfRows > 0 {
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+            print("DUMP selected=\(table.selectedRow) detailSubviews=\(detailContainer.subviews.count)")
+        }
+        if let s = sidebar { s.rebuild() }
+        print("DUMP sidebarRebuildOk")
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainSplitPosition proposedPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        let w = splitView.bounds.width
+        if dividerIndex == 0 { return min(max(proposedPosition, 180), 340) }
+        if dividerIndex == 1 { return min(max(proposedPosition, 620), w - 260) }
+        return proposedPosition
+    }
+
+    func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool { false }
+
+    // MARK: обновление
+
+    func reload() {
+        sidebar.rebuild()
+        table.reloadData()
+        countLabel.stringValue = "\(model.filtered.count) плагинов · \(model.totalText(model.filtered))"
+        if statusLabel.stringValue.isEmpty { statusLabel.stringValue = "Готов" }
+        let sel = table.selectedRow
+        if sel >= 0 && sel < model.filtered.count { showDetail(model.filtered[sel]) } else { showDetail(nil) }
+    }
+
+    private func showDetail(_ plugin: Plugin?) {
+        detailContainer.subviews.forEach { $0.removeFromSuperview() }
+        guard let p = plugin else {
+            let l = makeLabel("Выберите плагин", size: 12, color: .secondaryLabelColor)
+            l.translatesAutoresizingMaskIntoConstraints = false
+            detailContainer.addSubview(l)
+            NSLayoutConstraint.activate([l.centerXAnchor.constraint(equalTo: detailContainer.centerXAnchor),
+                                         l.centerYAnchor.constraint(equalTo: detailContainer.centerYAnchor)])
+            return
+        }
+
+        let glyph = GlyphView(plugin: p, size: 56)
+        glyph.translatesAutoresizingMaskIntoConstraints = false
+        let name = makeLabel(p.name, size: 15, weight: .bold)
+        let vendor = makeLabel(p.vendor, size: 11, color: .secondaryLabelColor)
+        let fm = makeLabel(p.format + "  ·  " + p.category, size: 10, weight: .semibold, color: Palette.accent)
+
+        let head = NSStackView(views: [glyph, { let v = NSStackView(views: [name, vendor, fm]); v.orientation = .vertical; v.alignment = .leading; v.spacing = 1; return v }()])
+        head.orientation = .horizontal
+        head.spacing = 12
+        head.alignment = .centerY
+
+        let rows = [
+            ("Версия", p.version), ("Bundle ID", p.bundleID), ("Размер", p.sizeText),
+            ("Изменён", p.modified), ("Архитектура", p.arch), ("Ссылка", p.isLinked ? "есть" : "нет"),
+            ("Статус", p.enabled ? "включён" : "выключен")
+        ]
+        var infoViews: [NSView] = []
+        for (k, v) in rows {
+            let key = makeLabel(k, size: 11, color: .secondaryLabelColor)
+            key.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            let val = makeLabel(v, size: 11, weight: .medium)
+            let line = NSStackView(views: [key, val])
+            line.orientation = .horizontal
+            line.spacing = 8
+            line.alignment = .firstBaseline
+            infoViews.append(line)
+        }
+
+        let pathTitle = makeLabel("ПУТЬ", size: 9, weight: .bold, color: .secondaryLabelColor)
+        let path = makeLabel(p.shortPath, size: 10, color: .secondaryLabelColor)
+        path.lineBreakMode = .byTruncatingMiddle
+        path.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
+
+        let reveal = NSButton(title: "Показать в Finder", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
+
+        let stack = NSStackView(views: [head, NSBox.separator(), NSStackView(views: infoViews), NSBox.separator(), pathTitle, path, reveal])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        detailContainer.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: detailContainer.topAnchor, constant: 18),
+            stack.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: detailContainer.trailingAnchor, constant: -16)
+        ])
+        ButtonProxy.shared.actions[reveal] = { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p.path)]) }
+    }
+
+    // MARK: NSTableView
+
+    func numberOfRows(in tableView: NSTableView) -> Int { model.filtered.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let p = model.filtered[row]
+        return PluginRowView(plugin: p) { [weak self] in self?.model.toggle(p) }
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        model.selection = Set(table.selectedRowIndexes.map { model.filtered[$0].id })
+        let r = table.selectedRow
+        showDetail(r >= 0 && r < model.filtered.count ? model.filtered[r] : nil)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        model.search = searchField.stringValue
+        table.reloadData()
+        countLabel.stringValue = "\(model.filtered.count) плагинов · \(model.totalText(model.filtered))"
+    }
+}
+
+// MARK: - Кнопки
+
+final class ButtonProxy: NSObject {
+    static let shared = ButtonProxy()
+    var actions: [NSButton: () -> Void] = [:]
+    @objc func fire(_ sender: NSButton) { actions[sender]?() }
+}
+
+extension NSBox {
+    static func separator() -> NSBox {
+        let b = NSBox()
+        b.boxType = .separator
+        return b
+    }
+}
+
+// MARK: - Запуск
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var controller: MainWindowController?
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        controller = MainWindowController()
+        controller?.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if CommandLine.arguments.contains("--dump") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+                self.dump()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { NSApp.terminate(nil) }
+            }
+        }
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func dump() {
+        guard let w = controller?.window else { print("DUMP: нет окна"); return }
+        print("DUMP window=\(w.frame)")
+        print("DUMP content=\(w.contentView?.frame ?? .zero)")
+        print("DUMP subviews=\(w.contentView?.subviews.count ?? 0)")
+        controller?.dumpState()
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()

@@ -1,0 +1,135 @@
+#!/bin/bash
+# Движок приложения «Перенос плагинов».
+# list    — показать плагины, которые ещё не в выбранной папке
+# prepare — скопировать их в выбранную папку (от имени пользователя)
+# finish  — заменить оригиналы ссылками (нужен администратор)
+#
+# ВАЖНО: AU (.component) не переносим — macOS не видит их через ссылки.
+# Плагины, уже лежащие на диске, но в другой папке, тоже переносятся.
+
+MODE="${1:-list}"
+EXT="${2:-$HOME/Music/PluginVault}"
+QUEUE="/tmp/dsh-plugin-mover.queue"
+LIST="/tmp/dsh-plugin-mover.list"
+
+realpath_of() {
+  /usr/bin/perl -MCwd=realpath -e 'print realpath($ARGV[0]) if -e $ARGV[0]' "$1" 2>/dev/null
+}
+
+# Приводим путь к каноническому виду (например /tmp -> /private/tmp)
+if [ -d "$EXT" ]; then
+  _r="$(realpath_of "$EXT")"; [ -n "$_r" ] && EXT="$_r"
+fi
+EXT="${EXT%/}"
+
+# Формат строки: тип \t раздел \t откуда_копировать \t что_заменить \t имя
+collect_sources() {
+  for d in "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" "/Library/Audio/Plug-Ins/VST" \
+           "$HOME/Library/Audio/Plug-Ins/Components" "$HOME/Library/Audio/Plug-Ins/VST3" "$HOME/Library/Audio/Plug-Ins/VST"; do
+    [ -d "$d" ] || continue
+    case "$d" in
+      */Components) kind="Components" ;;
+      */VST3)       kind="VST3" ;;
+      */VST)        kind="VST" ;;
+      *) continue ;;
+    esac
+    [ "$kind" = "Components" ] && continue
+    for src in "$d"/*; do
+      [ -e "$src" ] || [ -L "$src" ] || continue
+      name="$(basename "$src")"
+      case "$name" in .DS_Store|._*) continue ;; esac
+
+      if [ -L "$src" ]; then
+        data="$(realpath_of "$src")"
+        [ -n "$data" ] || { printf 'BROKEN\t%s\t-\t%s\t%s\n' "$kind" "$src" "$name"; continue; }
+        case "$data" in
+          "$EXT"/*) continue ;;   # уже в нужной папке
+        esac
+        printf 'RELINK\t%s\t%s\t%s\t%s\n' "$kind" "$data" "$src" "$name"
+      else
+        printf 'REAL\t%s\t%s\t%s\t%s\n' "$kind" "$src" "$src" "$name"
+      fi
+    done
+  done
+}
+
+case "$MODE" in
+  list)
+    collect_sources > "$LIST"
+    while IFS=$'\t' read -r type kind data src name; do
+      printf '%s|%s\n' "$kind" "$name"
+    done < "$LIST"
+    echo "COUNT=$(wc -l < "$LIST" | tr -d ' ')"
+    ;;
+
+  prepare)
+    : > "$QUEUE"
+    mkdir -p "$EXT/Components" "$EXT/VST3" "$EXT/VST" 2>/dev/null
+    if ! touch "$EXT/.dsh_write_test" 2>/dev/null; then
+      echo "ERR|В выбранную папку нельзя записать"
+      echo "COUNT=0"; echo "FAILED=0"; exit 0
+    fi
+    rm -f "$EXT/.dsh_write_test"
+
+    collect_sources > "$LIST"
+    : > "$QUEUE"
+    moved=0; failed=0
+    while IFS=$'\t' read -r type kind data src name; do
+      [ "$type" = "BROKEN" ] && { echo "ERR|$name — ссылка сломана"; failed=$((failed+1)); continue; }
+      dst="$EXT/$kind/$name"
+      mkdir -p "$EXT/$kind"
+      rm -rf "$dst" 2>/dev/null
+      if ditto "$data" "$dst" 2>/dev/null; then
+        printf '%s\t%s\t%s\t%s\n' "$kind" "$data" "$src" "$name" >> "$QUEUE"
+        echo "OK|$name"
+        moved=$((moved+1))
+      else
+        echo "ERR|$name — не удалось скопировать"
+        failed=$((failed+1))
+      fi
+    done < "$LIST"
+    echo "COUNT=$moved"
+    echo "FAILED=$failed"
+    ;;
+
+  finish)
+    [ -f "$QUEUE" ] || { echo "COUNT=0"; exit 0; }
+    done_n=0; err_n=0
+    while IFS=$'\t' read -r kind data src name; do
+      [ "$kind" = "Components" ] && continue
+      dst="$EXT/$kind/$name"
+      [ -e "$dst" ] || { echo "ERR|$name — копии нет"; err_n=$((err_n+1)); continue; }
+      if rm -rf "$src" 2>/dev/null && ln -s "$dst" "$src" 2>/dev/null; then
+        done_n=$((done_n+1))
+      else
+        echo "ERR|$name — не удалось заменить"
+        err_n=$((err_n+1))
+      fi
+    done < "$QUEUE"
+    echo "COUNT=$done_n"
+    echo "FAILED=$err_n"
+    ;;
+
+  repair)
+    fixed=0; broken=0
+    for d in "/Library/Audio/Plug-Ins/Components" "$HOME/Library/Audio/Plug-Ins/Components"; do
+      [ -d "$d" ] || continue
+      for link in "$d"/*; do
+        [ -L "$link" ] || continue
+        t="$(/usr/bin/perl -MCwd=realpath -e 'print realpath($ARGV[0]) if -e $ARGV[0]' "$link" 2>/dev/null)"
+        if [ -n "$t" ] && rm -f "$link" && ditto "$t" "$link" 2>/dev/null; then
+          fixed=$((fixed+1))
+        else
+          broken=$((broken+1))
+        fi
+      done
+    done
+    echo "COUNT=$fixed"
+    echo "FAILED=$broken"
+    ;;
+
+  *)
+    echo "ERR|неизвестный режим"
+    ;;
+esac
+exit 0
