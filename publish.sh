@@ -13,7 +13,7 @@ USER_JSON=$(curl -sf -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: applic
 LOGIN=$(printf '%s' "$USER_JSON" | /usr/bin/python3 -c 'import sys,json; print(json.load(sys.stdin)["login"])')
 echo "    аккаунт: $LOGIN"
 
-echo "==> Создаю репозиторий $REPO…"
+echo "==> Создаю репозиторий ${REPO}…"
 CODE=$(curl -s -o /tmp/gh_repo.json -w '%{http_code}' \
   -X POST -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
   https://api.github.com/user/repos \
