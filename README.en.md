@@ -1,0 +1,45 @@
+# Plugin Vault
+
+**Plugin Vault** — an audio plugin manager for macOS: finds every VST, VST3, AU and AAX plugin on your machine, shows where it lives, and lets you disable, delete or move it to an external drive.
+
+Written in Swift (AppKit), no third-party dependencies. Works with Logic Pro, GarageBand and any DAW that scans the standard macOS plugin folders.
+
+[Русская версия](README.md)
+
+## Features
+
+- **Whole-Mac scanning** — fast Spotlight search (a few seconds) or a full disk walk that finds everything, including folders excluded from the index.
+- **Grouping** — by category (effect, instrument, MIDI), format (AU, VST3, VST, AAX) and vendor.
+- **Plugin card** — version, bundle ID, architecture, size, modification date, full path, "Reveal in Finder".
+- **Enable / disable** — the switch moves a plugin into a hidden folder and back. No password needed.
+- **Duplicate finder** — the same plugin installed in several formats.
+- **Broken links** — if the external drive is unplugged or renamed, dangling plugins are highlighted in red.
+- **Change history** — the "Changes" filter shows what appeared, was updated or disappeared since the last launch.
+- **Export to CSV**.
+
+## Important: AU plugins cannot live on an external drive
+
+Audio Unit (`.component`) bundles **do not work through symlinks** — macOS simply does not register them and Logic will not see them. Verified experimentally: a real folder registers instantly, a symlink never does.
+
+| Format | Where it may live |
+|---|---|
+| AU (`.component`) | internal disk only |
+| VST3 / VST | external drive via symlink |
+| AAX | internal disk only |
+
+The app enforces this itself: AU plugins are never moved, and any AU symlink is turned back into a real folder on launch.
+
+## Build
+
+```bash
+chmod +x build.sh
+./build.sh
+```
+
+The app appears in `build/Plugin Vault.app`. No installation required.
+
+Or download the ready build from [Releases](../../releases).
+
+## License
+
+**PolyForm Noncommercial 1.0.0** — see [LICENSE](LICENSE). Free for personal and noncommercial use; commercial use and resale are prohibited.

@@ -89,7 +89,7 @@ while IFS= read -r p; do
 done < "$TMPD/found"
 
 emit() {
-  _path="$1"; _stored="$2"; _en="$3"
+  _path="$1"; _stored="$2"; _en="$3"; _broken="${4:-0}"
   _fmt="$(format_of "$_path")"
   _name="$(basename "$_path")"
   _base="${_name%.*}"
@@ -116,9 +116,9 @@ emit() {
     _cat="$(awk -F'\t' -v b="$_base" '$1==b {print $2; exit}' "$TMPD/cats")"
   fi
   [ -z "$_cat" ] && _cat="Effect"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$_name" "$_path" "$_fmt" "$(vendor_of "$_stored")" "$_cat" "$_kb" \
-    "${_ver:--}" "${_bid:--}" "${_arch:--}" "${_mod:--}" "$_link" "$_en" "$_stored"
+    "${_ver:--}" "${_bid:--}" "${_arch:--}" "${_mod:--}" "$_link" "$_en" "$_stored" "$_broken"
 }
 
 while IFS= read -r p; do
@@ -130,6 +130,17 @@ while IFS= read -r p; do
   [ -e "$p" ] || continue
   emit "$p" "$p" "1"
 done < "$TMPD/found"
+
+# битые ссылки (диск отключён или переименован)
+while IFS= read -r d; do
+  [ -d "$d" ] || continue
+  for l in "$d"/*; do
+    [ -L "$l" ] || continue
+    t="$(/usr/bin/perl -MCwd=realpath -e 'print realpath($ARGV[0]) if -e $ARGV[0]' "$l" 2>/dev/null)"
+    [ -n "$t" ] && continue
+    emit "$l" "$l" "1" "1"
+  done
+done <<< "$DIRS"
 
 # выключенные плагины
 if [ -f "$DIS/manifest.tsv" ]; then

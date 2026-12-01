@@ -17,6 +17,7 @@ struct Plugin: Identifiable, Hashable {
     let link: String
     let enabled: Bool
     let stored: String
+    let broken: Bool
 
     var sizeText: String {
         if sizeKB >= 1_048_576 { return String(format: "%.1f ГБ", Double(sizeKB) / 1_048_576.0) }
@@ -58,7 +59,8 @@ func scanPlugins(full: Bool = false) -> [Plugin] {
         result.append(Plugin(id: f[1], name: f[0], path: f[1], format: f[2], vendor: f[3],
                              category: f[4], sizeKB: Int(f[5]) ?? 0, version: f[6],
                              bundleID: f[7], arch: f[8], modified: f[9], link: f[10],
-                             enabled: (Int(f[11]) ?? 1) == 1, stored: f[12]))
+                             enabled: (Int(f[11]) ?? 1) == 1, stored: f[12],
+                             broken: f.count > 13 && f[13] == "1"))
     }
     return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 }
@@ -92,6 +94,7 @@ final class AppModel {
     var vendor: String?
     var selection = Set<String>()
     var libraryFilter: String? = nil
+    var changedIDs: Set<String> = []
     var onChange: (() -> Void)?
 
     var filtered: [Plugin] {
@@ -100,6 +103,9 @@ final class AppModel {
             if let f = format, p.format != f { return false }
             if let v = vendor, p.vendor != v { return false }
             if libraryFilter == "disabled" && p.enabled { return false }
+            if libraryFilter == "broken" && !p.broken { return false }
+            if libraryFilter == "notmoved" && (p.isLinked || p.broken) { return false }
+            if libraryFilter == "changes" && !changedIDs.contains(p.id) { return false }
             if libraryFilter == "duplicates" && !duplicateNames.contains(p.baseName) { return false }
             if !search.isEmpty {
                 let q = search.lowercased()
@@ -130,6 +136,9 @@ final class AppModel {
     }
     var duplicatesCount: Int { plugins.filter { duplicateNames.contains($0.baseName) }.count }
     var disabledCount: Int { plugins.filter { !$0.enabled }.count }
+    var brokenCount: Int { plugins.filter { $0.broken }.count }
+    var notMovedCount: Int { plugins.filter { !$0.isLinked && !$0.broken }.count }
+    var changesCount: Int { changedIDs.count }
 
     func toggle(_ p: Plugin) {
         DispatchQueue.global(qos: .userInitiated).async {
@@ -144,11 +153,61 @@ final class AppModel {
         return "\(kb / 1024) МБ"
     }
 
+    private var historyURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PluginVault", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("history.json")
+    }
+
+    private func snapshot(of list: [Plugin]) -> [String: String] {
+        var d: [String: String] = [:]
+        for p in list { d[p.name + "|" + p.format + "|" + p.path] = p.version }
+        return d
+    }
+
+    private func loadHistory() -> [String: String] {
+        guard let data = try? Data(contentsOf: historyURL),
+              let d = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return d
+    }
+
+    private func saveHistory(_ d: [String: String]) {
+        if let data = try? JSONEncoder().encode(d) { try? data.write(to: historyURL) }
+    }
+
+    private func computeChanges(_ list: [Plugin]) -> Set<String> {
+        let old = loadHistory()
+        var changed = Set<String>()
+        for p in list {
+            let key = p.name + "|" + p.format + "|" + p.path
+            if let v = old[key] {
+                if v != p.version { changed.insert(p.id) }
+            } else {
+                changed.insert(p.id)
+            }
+        }
+        return changed
+    }
+
+    func exportCSV() -> String {
+        var rows = ["Плагин;Формат;Производитель;Категория;Версия;Размер;Путь;Включён;Битая ссылка;Изменён"]
+        for p in filtered {
+            rows.append([p.name, p.format, p.vendor, p.category, p.version, p.sizeText,
+                         p.path, p.enabled ? "да" : "нет", p.broken ? "да" : "нет", p.modified]
+                        .map { $0.replacingOccurrences(of: ";", with: ",") }
+                        .joined(separator: ";"))
+        }
+        return rows.joined(separator: "\n")
+    }
+
     func scan(full: Bool = false, completion: @escaping () -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let found = scanPlugins(full: full)
             DispatchQueue.main.async {
+                self.changedIDs = self.computeChanges(found)
                 self.plugins = found
+                self.saveHistory(self.snapshot(of: found))
                 self.selection = self.selection.filter { id in found.contains { $0.id == id } }
                 completion()
                 self.onChange?()
@@ -236,14 +295,22 @@ final class GlyphView: NSView {
         layer?.cornerRadius = size * 0.26
         layer?.borderWidth = 1
         layer?.borderColor = c.withAlphaComponent(0.5).cgColor
-        let iv = NSImageView()
-        let symbol = plugin.category == "Instrument" ? "pianokeys" : (plugin.category == "MIDI" ? "pianokeys.inverse" : "slider.horizontal.3")
-        iv.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        iv.contentTintColor = c
-        iv.frame = NSRect(x: size * 0.24, y: size * 0.24, width: size * 0.52, height: size * 0.52)
-        addSubview(iv)
+        let initials = GlyphView.initials(of: plugin.vendor)
+        let label = NSTextField(labelWithString: initials)
+        label.font = .systemFont(ofSize: size * (initials.count > 1 ? 0.34 : 0.42), weight: .bold)
+        label.textColor = c
+        label.alignment = .center
+        label.frame = NSRect(x: 0, y: size * 0.5 - size * 0.22, width: size, height: size * 0.44)
+        addSubview(label)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    static func initials(of vendor: String) -> String {
+        let words = vendor.split(separator: " ").prefix(2)
+        let letters = words.compactMap { $0.first }.map(String.init).joined()
+        if letters.isEmpty { return "?" }
+        return letters.uppercased().prefix(2).description
+    }
 }
 
 // MARK: - Сайдбар
@@ -346,6 +413,9 @@ final class SidebarView: NSView {
         addRow(icon: "square.stack.3d.up", title: "Все плагины", count: model.plugins.count, tint: .white)
         addRow(icon: "doc.on.doc", title: "Дубликаты", count: model.duplicatesCount, tint: .systemOrange)
         addRow(icon: "eye.slash", title: "Выключенные", count: model.disabledCount, tint: .systemGray)
+        addRow(icon: "exclamationmark.triangle", title: "Битые ссылки", count: model.brokenCount, tint: .systemRed)
+        addRow(icon: "internaldrive", title: "Ещё на Mac", count: model.notMovedCount, tint: .systemTeal)
+        addRow(icon: "clock.arrow.circlepath", title: "Изменения", count: model.changesCount, tint: .systemYellow)
 
         addHeader("КАТЕГОРИИ")
         for (name, count) in model.categories {
@@ -393,6 +463,12 @@ final class SidebarView: NSView {
                 self.model.libraryFilter = "duplicates"
             } else if title == "Выключенные" {
                 self.model.libraryFilter = "disabled"
+            } else if title == "Битые ссылки" {
+                self.model.libraryFilter = "broken"
+            } else if title == "Ещё на Mac" {
+                self.model.libraryFilter = "notmoved"
+            } else if title == "Изменения" {
+                self.model.libraryFilter = "changes"
             } else if self.model.categories.contains(where: { $0.0 == title }) {
                 self.model.category = title
             } else if self.model.formats.contains(where: { $0.0 == title }) {
@@ -416,6 +492,9 @@ final class SidebarView: NSView {
             if r.key == "Все плагины" && model.category == nil && model.format == nil && model.vendor == nil && model.libraryFilter == nil { active = true }
             if r.key == "Дубликаты" && model.libraryFilter == "duplicates" { active = true }
             if r.key == "Выключенные" && model.libraryFilter == "disabled" { active = true }
+            if r.key == "Битые ссылки" && model.libraryFilter == "broken" { active = true }
+            if r.key == "Ещё на Mac" && model.libraryFilter == "notmoved" { active = true }
+            if r.key == "Изменения" && model.libraryFilter == "changes" { active = true }
             r.isActive = active
         }
     }
@@ -455,7 +534,11 @@ final class PluginRowView: NSTableCellView {
         formatBadge.layer?.cornerRadius = 4
         sizeLabel.stringValue = plugin.sizeText
         sizeLabel.alignment = .right
-        if !plugin.enabled {
+        if plugin.broken {
+            stateLabel.stringValue = "битая ссылка"
+            stateLabel.textColor = .systemRed
+            nameLabel.textColor = .systemRed
+        } else if !plugin.enabled {
             stateLabel.stringValue = "выключен"
             stateLabel.textColor = .systemOrange
         } else if plugin.isLinked {
@@ -546,11 +629,12 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let scanBtn = makeIconButton("arrow.clockwise", tooltip: "Сканировать весь Mac (быстро, через Spotlight)") { [weak self] in self?.doScan() }
         let fullBtn = makeIconButton("magnifyingglass", tooltip: "Полное сканирование: обойти все диски и папки (дольше, но находит всё)") { [weak self] in self?.doFullScan() }
         let moveBtn = makeIconButton("externaldrive", tooltip: "Перенести VST3/VST на внешний диск") { [weak self] in self?.doMove() }
+        let exportBtn = makeIconButton("square.and.arrow.up", tooltip: "Экспорт списка в CSV") { [weak self] in self?.doExport() }
         let selBtn = makeIconButton("checkmark.circle", tooltip: "Выбрать все в списке") { [weak self] in self?.selectAllRows() }
         let delBtn = makeIconButton("trash", tooltip: "Удалить выбранные в Корзину") { [weak self] in self?.doDelete() }
         delBtn.contentTintColor = .systemRed
 
-        let bar = NSStackView(views: [searchField, scanBtn, fullBtn, moveBtn, selBtn, delBtn])
+        let bar = NSStackView(views: [searchField, scanBtn, fullBtn, moveBtn, exportBtn, selBtn, delBtn])
         bar.orientation = .horizontal
         bar.spacing = 8
         bar.alignment = .centerY
@@ -707,6 +791,16 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         model.scan { [weak self] in self?.stopScanUI() }
     }
 
+    private func doExport() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "plugin-vault.csv"
+        panel.allowedContentTypes = []
+        if panel.runModal() == .OK, let url = panel.url {
+            try? model.exportCSV().write(to: url, atomically: true, encoding: .utf8)
+            statusLabel.stringValue = "Список сохранён: \(url.lastPathComponent)"
+        }
+    }
+
     private func doFullScan() {
         startScanUI("Полное сканирование…")
         model.scan(full: true) { [weak self] in self?.stopScanUI() }
@@ -753,7 +847,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     func dumpState() {
         print("DUMP rows=\(table.numberOfRows)")
         print("DUMP filtered=\(model.filtered.count) plugins=\(model.plugins.count)")
-        print("DUMP duplicates=\(model.duplicatesCount) disabled=\(model.disabledCount)")
+        print("DUMP duplicates=\(model.duplicatesCount) disabled=\(model.disabledCount) broken=\(model.brokenCount) notMoved=\(model.notMovedCount) changes=\(model.changesCount)")
         print("DUMP tableFrame=\(table.frame) scroll=\(table.enclosingScrollView?.frame ?? .zero)")
         print("DUMP count=\(countLabel.stringValue) status=\(statusLabel.stringValue)")
         if let sp = splitView {
