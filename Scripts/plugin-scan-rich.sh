@@ -94,7 +94,10 @@ emit() {
   _name="$(basename "$_path")"
   _base="${_name%.*}"
   _bytes="$(/usr/bin/mdls -name kMDItemFSSize -raw "$_stored" 2>/dev/null)"
-  case "$_bytes" in ''|*[!0-9]*) _kb=0 ;; *) _kb=$((_bytes / 1024)) ;; esac
+  case "$_bytes" in
+    ''|0|*[!0-9]*) _kb="$(du -sk "$_stored" 2>/dev/null | cut -f1)"; [ -n "$_kb" ] || _kb=0 ;;
+    *) _kb=$((_bytes / 1024)) ;;
+  esac
   _link="$(awk -F'\t' -v p="$_stored" '$1==p {print $2; exit}' "$TMPD/links")"
   [ -z "$_link" ] && _link="-"
   _ver="$(plist_val "$_stored" CFBundleShortVersionString)"
