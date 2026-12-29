@@ -341,6 +341,101 @@ final class LogoStore {
     func invalidate() { cache.removeAll() }
 }
 
+
+// MARK: - Иконки плагинов
+
+final class PluginIconStore {
+    static let shared = PluginIconStore()
+    private var cache: [String: NSImage?] = [:]
+    private var apps: [(String, String)]?
+
+    func icon(for plugin: Plugin) -> NSImage? {
+        let key = plugin.link != "-" ? plugin.link : plugin.path
+        if let cached = cache[key] { return cached }
+        var result: NSImage?
+        for path in [plugin.link, plugin.path] where path != "-" && !path.isEmpty {
+            if let img = bundleIcon(path) { result = img; break }
+        }
+        if result == nil { result = appIcon(for: plugin) }
+        cache[key] = result
+        return result
+    }
+
+    func invalidate() { cache.removeAll(); apps = nil }
+
+    private func bundleIcon(_ path: String) -> NSImage? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        if path.hasSuffix(".app") { return NSWorkspace.shared.icon(forFile: path) }
+        let res = path + "/Contents/Resources"
+        let info = path + "/Contents/Info.plist"
+        if let dict = NSDictionary(contentsOfFile: info) as? [String: Any],
+           let name = dict["CFBundleIconFile"] as? String, !name.isEmpty {
+            for cand in [name, name + ".icns", (name as NSString).deletingPathExtension + ".icns"] {
+                if let img = NSImage(contentsOfFile: res + "/" + cand) { return img }
+            }
+        }
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(atPath: res) else { return nil }
+        let preferred = ["appicon.icns", "icon.icns"]
+        for name in preferred where files.contains(where: { $0.lowercased() == name }) {
+            if let img = NSImage(contentsOfFile: res + "/" + name) { return img }
+        }
+        for f in files.sorted() where f.lowercased().hasSuffix(".icns") {
+            if let img = NSImage(contentsOfFile: res + "/" + f) { return img }
+        }
+        for dir in files {
+            var isDir: ObjCBool = false
+            let sub = res + "/" + dir
+            guard fm.fileExists(atPath: sub, isDirectory: &isDir), isDir.boolValue,
+                  let subFiles = try? fm.contentsOfDirectory(atPath: sub) else { continue }
+            for f in subFiles.sorted() where f.lowercased().hasSuffix(".icns") {
+                if let img = NSImage(contentsOfFile: sub + "/" + f) { return img }
+            }
+        }
+        return nil
+    }
+
+    private func appIcon(for plugin: Plugin) -> NSImage? {
+        let base = (plugin.name as NSString).deletingPathExtension
+        guard base.count >= 4 else { return nil }
+        if apps == nil { apps = Self.scanApps() }
+        let nb = Self.norm(base)
+        var best: (Int, String)?
+        for (name, path) in apps ?? [] {
+            let na = Self.norm(name)
+            if na == nb { best = (1000, path); break }
+            if na.contains(nb) || nb.contains(na) {
+                let score = min(na.count, nb.count)
+                if score >= 4, best == nil || score > best!.0 { best = (score, path) }
+            }
+        }
+        guard let path = best?.1 else { return nil }
+        return NSWorkspace.shared.icon(forFile: path)
+    }
+
+    private static func scanApps() -> [(String, String)] {
+        var out: [(String, String)] = []
+        let fm = FileManager.default
+        for root in ["/Applications", NSHomeDirectory() + "/Applications"] {
+            guard let en = fm.enumerator(atPath: root) else { continue }
+            for case let rel as String in en {
+                if rel.hasSuffix(".app") {
+                    let name = ((rel as NSString).lastPathComponent as NSString).deletingPathExtension
+                    out.append((name, root + "/" + rel))
+                    en.skipDescendants()
+                }
+            }
+        }
+        return out
+    }
+
+    private static func norm(_ s: String) -> String {
+        s.precomposedStringWithCanonicalMapping.lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "-", with: "")
+    }
+}
+
 // MARK: - Мелкие вью
 
 func makeLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) -> NSTextField {
@@ -379,6 +474,14 @@ final class GlyphView: NSView {
             layer?.insertSublayer(grad, at: 0)
         }
 
+        if let img = PluginIconStore.shared.icon(for: plugin) {
+            let iv = NSImageView(image: img)
+            iv.imageScaling = .scaleProportionallyUpOrDown
+            let inset = size * 0.12
+            iv.frame = NSRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
+            addSubview(iv)
+            return
+        }
         if let img = LogoStore.shared.logo(for: plugin.vendor) {
             let iv = NSImageView(image: img)
             iv.imageScaling = .scaleProportionallyUpOrDown
@@ -679,6 +782,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     private var statusLabel: NSTextField!
     private var countLabel: NSTextField!
     private var searchField: NSSearchField!
+    private var updateButton: NSButton?
+    private var updateBanner: NSView?
+    private var updateBannerLabel: NSTextField?
+    private var updateBannerHeight: NSLayoutConstraint?
+    private var updateNowButton: NSButton?
+    private var pendingUpdate: AppRelease?
+    private var updateInstallInProgress = false
+    private var initialUpdateChecked = false
 
     convenience init() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 780),
@@ -722,10 +833,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let moveBtn = makeIconButton("externaldrive", tooltip: "Перенести VST3/VST на внешний диск") { [weak self] in self?.doMove() }
         let exportBtn = makeIconButton("square.and.arrow.up", tooltip: "Экспорт списка в CSV") { [weak self] in self?.doExport() }
         let selBtn = makeIconButton("checkmark.circle", tooltip: "Выбрать все в списке") { [weak self] in self?.selectAllRows() }
+        let traceBtn = makeIconButton("sparkles", tooltip: "Удалить все следы производителя: плагины, кэши, receipts, активацию, историю") { [weak self] in self?.doPurgeTraces() }
+        traceBtn.contentTintColor = .systemPurple
+        let updateBtn = makeIconButton("arrow.down.circle", tooltip: "Проверить обновления") { [weak self] in self?.manualCheckUpdates() }
+        self.updateButton = updateBtn
         let delBtn = makeIconButton("trash", tooltip: "Удалить выбранные в Корзину") { [weak self] in self?.doDelete() }
         delBtn.contentTintColor = .systemRed
 
-        let bar = NSStackView(views: [searchField, scanBtn, fullBtn, moveBtn, exportBtn, selBtn, delBtn])
+        let bar = NSStackView(views: [searchField, scanBtn, fullBtn, moveBtn, exportBtn, selBtn, traceBtn, updateBtn, delBtn])
         bar.orientation = .horizontal
         bar.spacing = 8
         bar.alignment = .centerY
@@ -737,6 +852,55 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             bar.leadingAnchor.constraint(equalTo: listPane.leadingAnchor, constant: 12),
             bar.trailingAnchor.constraint(equalTo: listPane.trailingAnchor, constant: -12),
             bar.heightAnchor.constraint(equalToConstant: 30)
+        ])
+
+        // баннер доступного обновления (скрыт, пока обновлений нет)
+        let banner = NSView()
+        banner.wantsLayer = true
+        banner.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.16).cgColor
+        banner.layer?.cornerRadius = 6
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        banner.isHidden = true
+        listPane.addSubview(banner)
+        self.updateBanner = banner
+
+        let ubLabel = makeLabel("", size: 12, weight: .medium)
+        ubLabel.translatesAutoresizingMaskIntoConstraints = false
+        ubLabel.lineBreakMode = .byTruncatingTail
+        banner.addSubview(ubLabel)
+        self.updateBannerLabel = ubLabel
+
+        let ubGo = NSButton(title: "Обновить", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
+        ubGo.bezelStyle = .rounded
+        ubGo.controlSize = .small
+        ubGo.translatesAutoresizingMaskIntoConstraints = false
+        banner.addSubview(ubGo)
+        ButtonProxy.shared.actions[ubGo] = { [weak self] in self?.installPendingUpdate() }
+        self.updateNowButton = ubGo
+
+        let ubHide = NSButton(title: "×", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
+        ubHide.bezelStyle = .inline
+        ubHide.translatesAutoresizingMaskIntoConstraints = false
+        banner.addSubview(ubHide)
+        ButtonProxy.shared.actions[ubHide] = { [weak self] in
+            self?.updateBanner?.isHidden = true
+            self?.updateBannerHeight?.constant = 0
+        }
+
+        let bannerHeight = banner.heightAnchor.constraint(equalToConstant: 0)
+        self.updateBannerHeight = bannerHeight
+        NSLayoutConstraint.activate([
+            banner.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            banner.leadingAnchor.constraint(equalTo: listPane.leadingAnchor, constant: 12),
+            banner.trailingAnchor.constraint(equalTo: listPane.trailingAnchor, constant: -12),
+            bannerHeight,
+            ubLabel.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 10),
+            ubLabel.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            ubLabel.trailingAnchor.constraint(lessThanOrEqualTo: ubGo.leadingAnchor, constant: -8),
+            ubGo.trailingAnchor.constraint(equalTo: ubHide.leadingAnchor, constant: -4),
+            ubGo.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            ubHide.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -6),
+            ubHide.centerYAnchor.constraint(equalTo: banner.centerYAnchor)
         ])
 
         // таблица
@@ -780,7 +944,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         }
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8),
+            scroll.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 8),
             scroll.leadingAnchor.constraint(equalTo: listPane.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: listPane.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: footer.topAnchor),
@@ -887,6 +1051,94 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         progress?.stopAnimation(nil)
         progress?.isHidden = true
         statusLabel.stringValue = "Готов: \(model.plugins.count) плагинов"
+        if !initialUpdateChecked {
+            initialUpdateChecked = true
+            checkUpdates(silent: true)
+        }
+    }
+
+    private func manualCheckUpdates() {
+        if let release = pendingUpdate, !release.version.isEmpty {
+            promptUpdate(release)
+            return
+        }
+        checkUpdates(silent: false)
+    }
+
+    private func checkUpdates(silent: Bool) {
+        if !silent { statusLabel.stringValue = "Проверяю обновления…" }
+        GitHubUpdater.shared.check { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let release?):
+                self.showUpdate(release, alert: silent)
+            case .success(nil):
+                self.pendingUpdate = nil
+                self.updateBanner?.isHidden = true
+                self.updateBannerHeight?.constant = 0
+                self.updateButton?.contentTintColor = nil
+                if !silent {
+                    self.statusLabel.stringValue = "Установлена последняя версия \(GitHubUpdater.shared.currentVersion)"
+                }
+            case .failure(let error):
+                if !silent {
+                    self.statusLabel.stringValue = "Не удалось проверить обновления"
+                    let a = NSAlert()
+                    a.messageText = "Не удалось проверить обновления"
+                    a.informativeText = error.localizedDescription
+                    a.addButton(withTitle: "OK")
+                    a.runModal()
+                }
+            }
+        }
+    }
+
+    private func showUpdate(_ release: AppRelease, alert: Bool) {
+        pendingUpdate = release
+        updateBannerLabel?.stringValue = "Доступно обновление \(release.version) (у вас \(GitHubUpdater.shared.currentVersion))"
+        updateBanner?.isHidden = false
+        updateBannerHeight?.constant = 36
+        updateButton?.toolTip = "Доступно обновление \(release.version)"
+        updateButton?.contentTintColor = .systemGreen
+        if alert { promptUpdate(release) }
+    }
+
+    private func promptUpdate(_ release: AppRelease) {
+        let a = NSAlert()
+        a.messageText = "Доступно обновление \(release.version)"
+        var info = "У вас версия \(GitHubUpdater.shared.currentVersion).\n"
+        if !release.notes.isEmpty { info += "\n" + release.notes }
+        a.informativeText = info
+        a.addButton(withTitle: "Обновить")
+        a.addButton(withTitle: "Позже")
+        if a.runModal() == .alertFirstButtonReturn {
+            installPendingUpdate()
+        }
+    }
+
+    private func installPendingUpdate() {
+        if updateInstallInProgress { return }
+        guard let release = pendingUpdate else {
+            checkUpdates(silent: false)
+            return
+        }
+        updateInstallInProgress = true
+        updateNowButton?.isEnabled = false
+        statusLabel.stringValue = "Скачиваю обновление…"
+        GitHubUpdater.shared.install(release) { [weak self] text in
+            self?.statusLabel.stringValue = text
+        } completion: { [weak self] error in
+            self?.updateInstallInProgress = false
+            self?.updateNowButton?.isEnabled = true
+            if let error = error {
+                self?.statusLabel.stringValue = "Ошибка обновления"
+                let a = NSAlert()
+                a.messageText = "Не удалось установить обновление"
+                a.informativeText = error.localizedDescription
+                a.addButton(withTitle: "OK")
+                a.runModal()
+            }
+        }
     }
 
     private func doScan() {
@@ -957,6 +1209,88 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                         self.statusLabel.stringValue = "Удалено с правами администратора: \(failed.count)"
                         self.model.scan { [weak self] in self?.reload() }
                     }
+                }
+            }
+        }
+    }
+
+    private func doPurgeTraces() {
+        let chosen: Set<String>
+        if let v = model.vendor {
+            chosen = [v]
+        } else if !model.selection.isEmpty {
+            chosen = Set(model.selected.map(\.vendor))
+        } else {
+            let a = NSAlert()
+            a.messageText = "Кого удалять?"
+            a.informativeText = "Выберите производителя в списке слева или отметьте его плагины в таблице."
+            a.addButton(withTitle: "Понятно")
+            a.runModal()
+            return
+        }
+
+        let vendors = Array(chosen).sorted()
+        let targets = model.plugins.filter { chosen.contains($0.vendor) }
+        guard !targets.isEmpty else { return }
+        let title = vendors.count == 1 ? vendors[0] : "\(vendors.count) производителей"
+
+        statusLabel.stringValue = "Ищу следы «\(title)»…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            var items: [TraceItem] = []
+            for v in vendors {
+                items += TraceFinder.find(vendor: v, plugins: targets.filter { $0.vendor == v })
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.statusLabel.stringValue = ""
+                guard !items.isEmpty else {
+                    let a = NSAlert()
+                    a.messageText = "Следов не найдено"
+                    a.informativeText = "«\(title)»: ни файлов, ни записей не осталось."
+                    a.addButton(withTitle: "OK")
+                    a.runModal()
+                    return
+                }
+                guard TracePreview.run(vendor: title, items: items) else { return }
+                let systemCount = items.filter { $0.action == "admin" || $0.action == "forget" }.count
+                if systemCount > 0 {
+                    let warn = NSAlert()
+                    warn.messageText = "Потребуется пароль администратора"
+                    warn.informativeText = "Системных объектов: \(systemCount). Сейчас появится запрос пароля — без него эти файлы останутся."
+                    warn.addButton(withTitle: "Продолжить")
+                    warn.addButton(withTitle: "Отмена")
+                    guard warn.runModal() == .alertFirstButtonReturn else { return }
+                }
+                NSApp.activate(ignoringOtherApps: true)
+                self.statusLabel.stringValue = "Удаляю следы «\(title)»…"
+                TraceRemover.remove(items, vendors: vendors, plugins: targets) { result in
+                    self.model.scan { self.reload() }
+                    let a = NSAlert()
+                    a.messageText = "Следы «\(title)» удалены"
+                    var text = "В Корзину: \(result.trashed) · системных: \(result.admin) · "
+                        + "история: \(result.history) · регистраций: \(result.ls)"
+                    if !result.failed.isEmpty {
+                        text += "\nНе удалось: \(result.failed.count) — нужен пароль или файл занят."
+                    }
+                    text += "\nОсталось следов после проверки: \(result.remaining)"
+                    a.informativeText = text
+                    a.addButton(withTitle: "OK")
+                    a.runModal()
+                    if !result.failed.isEmpty {
+                        let retry = NSAlert()
+                        retry.messageText = "Часть следов осталась"
+                        retry.informativeText = "Не удалось переместить: \(result.failed.count).\nУдалить их навсегда, без Корзины?"
+                        retry.addButton(withTitle: "Удалить навсегда")
+                        retry.addButton(withTitle: "Оставить")
+                        if retry.runModal() == .alertFirstButtonReturn {
+                            let cmd = result.failed.map { "/bin/rm -rf " + $0.shellQuoted + "; " }.joined()
+                            let esc = cmd.replacingOccurrences(of: "\\", with: "\\\\")
+                                .replacingOccurrences(of: "\"", with: "\\\"")
+                            _ = shellRun("/usr/bin/osascript", ["-e", "do shell script \"\(esc)\" with administrator privileges"])
+                            self.model.scan { self.reload() }
+                        }
+                    }
+                    self.statusLabel.stringValue = ""
                 }
             }
         }
@@ -1116,6 +1450,45 @@ extension NSBox {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var controller: MainWindowController?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--install-update") {
+            GitHubUpdater.shared.check { result in
+                switch result {
+                case .success(let release?):
+                    print("UPDATE \(release.version) — ставлю…")
+                    fflush(stdout)
+                    GitHubUpdater.shared.install(release, progress: { text in
+                        print(text); fflush(stdout)
+                    }, completion: { error in
+                        if let error = error {
+                            print("ERROR \(error.localizedDescription)")
+                            exit(1)
+                        }
+                    })
+                case .success(nil):
+                    print("UP-TO-DATE \(GitHubUpdater.shared.currentVersion)")
+                    exit(0)
+                case .failure(let error):
+                    print("ERROR \(error.localizedDescription)")
+                    exit(1)
+                }
+            }
+            return
+        }
+
+        if CommandLine.arguments.contains("--check-updates") {
+            GitHubUpdater.shared.check { result in
+                switch result {
+                case .success(let release?):
+                    print("UPDATE \(release.version) \(release.assetName)")
+                case .success(nil):
+                    print("UP-TO-DATE \(GitHubUpdater.shared.currentVersion)")
+                case .failure(let error):
+                    print("ERROR \(error.localizedDescription)")
+                }
+                exit(0)
+            }
+            return
+        }
         NSApp.appearance = NSAppearance(named: .darkAqua)
         controller = MainWindowController()
         controller?.showWindow(nil)
@@ -1136,6 +1509,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         print("DUMP subviews=\(w.contentView?.subviews.count ?? 0)")
         controller?.dumpState()
     }
+}
+
+// MARK: - Служебный режим: только показать следы (ничего не удаляет)
+
+if let index = CommandLine.arguments.firstIndex(of: "--dump-traces"),
+   index + 1 < CommandLine.arguments.count {
+    let vendor = CommandLine.arguments[index + 1]
+    let probe = Plugin(id: vendor, name: vendor, path: "", format: "", vendor: vendor,
+                       category: "", sizeKB: 0, version: "", bundleID: "", arch: "",
+                       modified: "", link: "-", enabled: true, stored: "", broken: false)
+    let items = TraceFinder.find(vendor: vendor, plugins: [probe])
+    for item in items {
+        print("\(item.kind)\t\(item.sizeText)\t\(item.path)")
+    }
+    print("TOTAL \(items.count) \(TracePreview.human(items.reduce(0) { $0 + $1.bytes }))")
+    exit(0)
 }
 
 let app = NSApplication.shared

@@ -10,7 +10,7 @@ echo "==> Компиляция…"
 rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-swiftc -swift-version 5 -O -o "$APP/Contents/MacOS/$BIN" Sources/main.swift -framework Cocoa
+swiftc -swift-version 5 -O -o "$APP/Contents/MacOS/$BIN" Sources/*.swift -framework Cocoa
 
 echo "==> Копирование скриптов и иконки…"
 cp Scripts/*.sh "$APP/Contents/Resources/"
@@ -31,8 +31,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleName</key><string>Plugin Vault</string>
 	<key>CFBundleDisplayName</key><string>Plugin Vault</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>1.1</string>
-	<key>CFBundleVersion</key><string>2</string>
+	<key>CFBundleShortVersionString</key><string>1.3.0</string>
+	<key>CFBundleVersion</key><string>130</string>
 	<key>LSMinimumSystemVersion</key><string>13.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
