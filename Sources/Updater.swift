@@ -61,6 +61,7 @@ final class GitHubUpdater {
         }
 
         var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("PluginVault/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 15
