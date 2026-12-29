@@ -10,6 +10,10 @@ Requires **macOS 11 (Big Sur) or later**. Universal binary: Apple Silicon and In
 
 [Русская версия](README.md)
 
+## Download
+
+Get the ready build from **[Releases](../../releases)** (`PluginVault-<version>.zip`). Unpack and run — no installation needed.
+
 ## Features
 
 - **Whole-Mac scanning** — fast Spotlight search (a few seconds) or a full disk walk that finds everything, including folders excluded from the index.
@@ -20,6 +24,23 @@ Requires **macOS 11 (Big Sur) or later**. Universal binary: Apple Silicon and In
 - **Broken links** — if the external drive is unplugged or renamed, dangling plugins are highlighted in red.
 - **Change history** — the "Changes" filter shows what appeared, was updated or disappeared since the last launch.
 - **Export to CSV**.
+- **Remove all traces** — the ✨ button next to the trash: for the selected vendor it finds plugins in every format, caches, settings, presets, receipts, LaunchServices records, activation files, shell history, `.DS_Store` and installers. It shows a preview with sizes, moves everything to the Trash (system files with an administrator password) and verifies that nothing is left.
+- **Move VST3/VST to an external drive** — with automatic replacement by symlinks.
+
+## Updates
+
+On launch the app checks the latest GitHub release. If a newer version is available, a banner **"Update available …"** and a dialog with an **"Update"** button appear: the app downloads the archive, replaces itself and restarts. You can also check manually with the down-arrow button on the toolbar.
+
+**How to publish an update:**
+
+1. Bump the version in `build.sh` (or pass it to the script).
+2. Create a release with the app archive:
+   ```bash
+   GITHUB_TOKEN=your_token ./release.sh 1.5.0 "Plugin Vault 1.5" "What's new"
+   ```
+3. Everything else is automatic: the next launch sees the tag `v1.5.0` and offers the update.
+
+The version in `Info.plist` (`CFBundleShortVersionString`) must match the release tag, otherwise the app will offer the update again. `release.sh` does this automatically.
 
 ## Custom vendor logos
 
@@ -38,6 +59,12 @@ Audio Unit (`.component`) bundles **do not work through symlinks** — macOS sim
 | AAX | internal disk only |
 
 The app enforces this itself: AU plugins are never moved, and any AU symlink is turned back into a real folder on launch.
+
+## Requirements
+
+- macOS 11 (Big Sur) or later
+- Universal binary: Apple Silicon and Intel
+- Xcode Command Line Tools (`xcode-select --install`)
 
 ## Build
 

@@ -7,6 +7,7 @@ cd "$(dirname "$0")"
 VERSION="${1:?Укажите версию, например 1.3.0}"
 NAME="${2:-Plugin Vault $VERSION}"
 NOTES="${3:-}"
+NOTES=$(printf '%b' "$NOTES")
 : "${GITHUB_TOKEN:?Нужен GITHUB_TOKEN}"
 
 echo "==> Версия $VERSION"
