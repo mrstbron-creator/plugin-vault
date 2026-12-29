@@ -115,12 +115,13 @@ enum TraceFinder {
         for base in ["~/Library/Application Support", "/Library/Application Support"] {
             let root = expand(base)
             for entry in entries(root) where m.matches(entry) {
+                let why = m.matchReason(entry) ?? "совпадение"
                 let dir = root + "/" + entry
                 for file in entries(dir) where file.hasSuffix(".plist") {
                     let p = dir + "/" + file
                     if isActivationPlist(p) {
                         add(p, "Активация", p.hasPrefix("/Library") ? "admin" : "trash",
-                            "ключ лицензии")
+                            "ключ лицензии · \(why)")
                     }
                 }
             }
@@ -129,6 +130,7 @@ enum TraceFinder {
         // 3b. Активация внутри папок производителя в /Applications.
         for appRoot in ["/Applications", NSHomeDirectory() + "/Applications"] {
             for entry in entries(appRoot) where m.matches(entry) {
+                let why = m.matchReason(entry) ?? "совпадение"
                 let vendorDir = appRoot + "/" + entry
                 var configDirs = [vendorDir + "/Configs"]
                 for product in entries(vendorDir) {
@@ -138,7 +140,7 @@ enum TraceFinder {
                     for file in entries(configDir) where file.hasSuffix(".plist") {
                         let p = configDir + "/" + file
                         if isActivationPlist(p) {
-                            add(p, "Активация", "admin", "ключ лицензии")
+                            add(p, "Активация", "admin", "ключ лицензии · \(why)")
                         }
                     }
                 }
@@ -147,24 +149,27 @@ enum TraceFinder {
 
         // 4. Квитанции пакетов.
         for pkg in pkgutilPackages() where m.matches(pkg) {
+            let why = m.matchReason(pkg) ?? "совпадение"
             let plist = "/var/db/receipts/\(pkg).plist"
             if FileManager.default.fileExists(atPath: plist) {
-                add(plist, "Квитанция", "forget", "пакет \(pkg)")
+                add(plist, "Квитанция", "forget", "пакет \(pkg) · \(why)")
             } else {
-                add("pkgutil:\(pkg)", "Квитанция", "forget", "пакет \(pkg)")
+                add("pkgutil:\(pkg)", "Квитанция", "forget", "пакет \(pkg) · \(why)")
             }
         }
         for entry in entries("/var/db/receipts") where m.matches(entry) {
-            add("/var/db/receipts/" + entry, "Квитанция", "forget")
+            if let why = m.matchReason(entry) {
+                add("/var/db/receipts/" + entry, "Квитанция", "forget", why)
+            }
         }
 
         // 5. LaunchServices.
         for record in launchServices() {
-            let hit = m.matches(record.identifier) || m.matches(record.bundleID)
-                || (!record.path.isEmpty && m.matches((record.path as NSString).lastPathComponent))
-            guard hit else { continue }
+            let candidates = [record.identifier, record.bundleID,
+                              record.path.isEmpty ? "" : (record.path as NSString).lastPathComponent]
+            guard let why = candidates.compactMap({ m.matchReason($0) }).first else { continue }
             if !record.path.isEmpty {
-                add(record.path, "Регистрация", "ls", "запись LaunchServices")
+                add(record.path, "Регистрация", "ls", "запись LaunchServices · \(why)")
             }
         }
 
@@ -191,14 +196,14 @@ enum TraceFinder {
             for entry in entries(dir) {
                 let lower = entry.lowercased()
                 guard [".dmg", ".pkg", ".zip", ".iso", ".xip"].contains(where: lower.hasSuffix),
-                      m.matches(entry) else { continue }
-                add(dir + "/" + entry, "Установщик", "trash")
+                      let why = m.matchReason(entry) else { continue }
+                add(dir + "/" + entry, "Установщик", "trash", why)
             }
         }
         for volume in mountedVolumes() {
-            for path in findFiles(volume, extensions: ["dmg", "pkg", "zip", "iso", "xip"], depth: 3)
-            where m.matches((path as NSString).lastPathComponent) {
-                add(path, "Установщик", "trash", "на томе \(volume)")
+            for path in findFiles(volume, extensions: ["dmg", "pkg", "zip", "iso", "xip"], depth: 3) {
+                guard let why = m.matchReason((path as NSString).lastPathComponent) else { continue }
+                add(path, "Установщик", "trash", "на томе \(volume) · \(why)")
             }
         }
 
