@@ -33,9 +33,7 @@ swiftc -swift-version 5 -O -target "x86_64-apple-macos${MIN_MACOS}" \
 /usr/bin/lipo -create /tmp/pv-arm64 /tmp/pv-x86_64 -output "$APP/Contents/MacOS/$BIN"
 rm -f /tmp/pv-arm64 /tmp/pv-x86_64
 
-echo "==> Копирование скриптов и иконки…"
-cp Scripts/*.sh "$APP/Contents/Resources/"
-chmod 755 "$APP/Contents/Resources/"*.sh
+echo "==> Копирование иконки…"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 echo "==> Info.plist…"
@@ -52,8 +50,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleName</key><string>Plugin Vault</string>
 	<key>CFBundleDisplayName</key><string>Plugin Vault</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>1.4.0</string>
-	<key>CFBundleVersion</key><string>140</string>
+	<key>CFBundleShortVersionString</key><string>2.0.0</string>
+	<key>CFBundleVersion</key><string>200</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>

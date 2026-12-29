@@ -4,7 +4,7 @@
 
 **Plugin Vault** — an audio plugin manager for macOS: finds every VST, VST3, AU and AAX plugin on your machine, shows where it lives, and lets you disable, delete or move it to an external drive.
 
-Written in Swift (AppKit), no third-party dependencies. Works with Logic Pro, GarageBand and any DAW that scans the standard macOS plugin folders.
+Written in Swift (AppKit), no third-party dependencies and no shell scripts: scanning, metadata, moving, enabling and deleting plugins are implemented natively. Works with Logic Pro, GarageBand and any DAW that scans the standard macOS plugin folders.
 
 Requires **macOS 11 (Big Sur) or later**. Universal binary: Apple Silicon and Intel.
 

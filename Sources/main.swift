@@ -29,13 +29,6 @@ struct Plugin: Identifiable, Hashable {
     var shortPath: String { path.replacingOccurrences(of: NSHomeDirectory(), with: "~") }
 }
 
-enum VaultPaths {
-    static var resources: String { Bundle.main.resourcePath ?? "" }
-    static var scan: String { resources + "/plugin-scan-rich.sh" }
-    static var mover: String { resources + "/plugin-mover.sh" }
-    static var deleter: String { resources + "/plugin-delete.sh" }
-    static var toggle: String { resources + "/plugin-toggle.sh" }
-}
 
 func shellRun(_ launch: String, _ args: [String]) -> (Int32, String) {
     let p = Process()
@@ -51,18 +44,7 @@ func shellRun(_ launch: String, _ args: [String]) -> (Int32, String) {
 }
 
 func scanPlugins(full: Bool = false) -> [Plugin] {
-    let (_, out) = shellRun("/bin/bash", [VaultPaths.scan, full ? "full" : "fast"])
-    var result: [Plugin] = []
-    for line in out.split(separator: "\n") {
-        let f = line.components(separatedBy: "\t")
-        guard f.count >= 14 else { continue }
-        result.append(Plugin(id: f[1], name: f[0], path: f[1], format: f[2], vendor: f[3],
-                             category: f[4], sizeKB: Int(f[5]) ?? 0, version: f[6],
-                             bundleID: f[7], arch: f[8], modified: f[9], link: f[10],
-                             enabled: (Int(f[11]) ?? 1) == 1, stored: f[12],
-                             broken: f.count > 13 && f[13] == "1"))
-    }
-    return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    return PluginCore.scanPlugins(full: full)
 }
 
 // MARK: - Цвета
@@ -147,9 +129,7 @@ final class AppModel {
 
     func toggle(_ p: Plugin) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let target = p.isLinked && p.enabled ? p.link : p.path
-            let (_, out) = shellRun("/bin/bash", [VaultPaths.toggle, p.enabled ? "disable" : "enable", target])
-            let ok = out.contains("OK|")
+            let ok = PluginCore.toggle(p)
             DispatchQueue.main.async {
                 guard ok else { self.onChange?(); return }
                 if let i = self.plugins.firstIndex(where: { $0.id == p.id }) {
@@ -243,7 +223,7 @@ final class AppModel {
 
     func repairAU(completion: @escaping () -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = shellRun("/bin/bash", [VaultPaths.mover, "repair"])
+            _ = PluginCore.repairAU()
             DispatchQueue.main.async { completion() }
         }
     }
@@ -251,50 +231,34 @@ final class AppModel {
     func deleteSelected(completion: @escaping (String, [String]) -> Void) {
         let items = selected
         guard !items.isEmpty else { completion("Ничего не выбрано", []); return }
-        let tmp = NSTemporaryDirectory() + "vault-delete.txt"
-        let body = items.map { ($0.enabled ? $0.path : $0.stored) + "\t" + $0.path }.joined(separator: "\n") + "\n"
-        try? body.write(toFile: tmp, atomically: true, encoding: .utf8)
         DispatchQueue.global(qos: .userInitiated).async {
-            let (_, out) = shellRun("/bin/bash", [VaultPaths.deleter, tmp])
-            let lines = out.split(separator: "\n").map(String.init)
-            let ok = lines.filter { $0.hasPrefix("OK|") }.count
-            let failLines = lines.filter { $0.hasPrefix("FAIL|") }
-            let trash = lines.filter { $0.hasSuffix("в Корзину") }.count
-            let folder = ok - trash
+            let res = PluginCore.delete(items)
             DispatchQueue.main.async {
                 self.selection.removeAll()
-                var msg = "Удалено: \(ok)"
-                if trash > 0 { msg += " (в Корзину: \(trash))" }
-                if folder > 0 { msg += " (в папку удалённых: \(folder))" }
-                if !failLines.isEmpty { msg += " · не удалось: \(failLines.count)" }
-                let failed = failLines.compactMap { line -> String? in
-                    let parts = line.split(separator: "|", maxSplits: 2).map(String.init)
-                    return parts.count > 1 ? parts[1] : nil
-                }
+                var msg = "Удалено: \(res.ok)"
+                if res.trashed > 0 { msg += " (в Корзину: \(res.trashed))" }
+                if res.folder > 0 { msg += " (в папку удалённых: \(res.folder))" }
+                if !res.failed.isEmpty { msg += " · не удалось: \(res.failed.count)" }
                 let gone = Set(items.map(\.id))
-                self.plugins.removeAll { gone.contains($0.id) && !failed.contains($0.path) }
-                completion(msg, failed)
+                self.plugins.removeAll { gone.contains($0.id) && !res.failed.contains($0.path) }
+                completion(msg, res.failed)
                 self.onChange?()
             }
         }
     }
 
     func moveToVault(target: String, completion: @escaping (String) -> Void) {
+        let items = plugins
         DispatchQueue.global(qos: .userInitiated).async {
-            let (_, prep) = shellRun("/bin/bash", [VaultPaths.mover, "prepare", target])
-            let count = prep.split(separator: "\n").first { $0.hasPrefix("COUNT=") }.map { Int($0.dropFirst(6)) ?? 0 } ?? 0
-            if count == 0 {
-                DispatchQueue.main.async { completion("Переносить нечего — все плагины уже на диске") }
-                return
-            }
-            let tmpScript = "/tmp/vault-move-\(UUID().uuidString).sh"
-            let body = "#!/bin/bash\nTARGET=\(shQuote(target))\nexec /bin/bash \(shQuote(VaultPaths.mover)) finish \"$TARGET\"\n"
-            try? body.write(toFile: tmpScript, atomically: true, encoding: .utf8)
-            chmod(tmpScript, 0o700)
-            let (code, _) = shellRun("/usr/bin/osascript", ["-e", "do shell script \"/bin/bash \(tmpScript)\" with administrator privileges"])
-            try? FileManager.default.removeItem(atPath: tmpScript)
+            let res = PluginCore.moveToVault(items, target: target)
             DispatchQueue.main.async {
-                completion(code == 0 ? "Перенесено на диск: \(count)" : "Перенос отменён")
+                if res.moved > 0 {
+                    completion("Перенесено на диск: \(res.moved)")
+                } else if res.failed.isEmpty {
+                    completion("Переносить нечего — все плагины уже на диске")
+                } else {
+                    completion("Не удалось перенести: \(res.failed.count) (нужны права администратора?)")
+                }
                 self.repairAU { self.scan { } }
             }
         }
@@ -1450,6 +1414,40 @@ extension NSBox {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var controller: MainWindowController?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let idx = CommandLine.arguments.firstIndex(of: "--op-test"), idx + 2 < CommandLine.arguments.count {
+            let op = CommandLine.arguments[idx + 1]
+            let target = CommandLine.arguments[idx + 2]
+            let list = PluginCore.scanPlugins(full: false)
+            if op == "repair" {
+                print("REPAIR \(PluginCore.repairAU())")
+                exit(0)
+            }
+            guard let p = list.first(where: { $0.path == target || $0.name == target }) else {
+                print("NOT FOUND"); exit(2)
+            }
+            switch op {
+            case "toggle":
+                print("TOGGLE \(PluginCore.toggle(p)) wasEnabled=\(p.enabled)")
+            case "delete":
+                let r = PluginCore.delete([p])
+                print("DELETE ok=\(r.ok) trash=\(r.trashed) folder=\(r.folder) failed=\(r.failed.count)")
+            case "move":
+                let r = PluginCore.moveToVault([p], target: CommandLine.arguments[idx + 3])
+                print("MOVE moved=\(r.moved) failed=\(r.failed.count)")
+            default:
+                print("UNKNOWN OP")
+            }
+            exit(0)
+        }
+        if CommandLine.arguments.contains("--scan-test") {
+            let full = CommandLine.arguments.contains("--full")
+            let ps = PluginCore.scanPlugins(full: full)
+            print("COUNT \(ps.count)")
+            for p in ps {
+                print("\(p.name)\t\(p.format)\t\(p.vendor)\t\(p.sizeKB)\t\(p.arch)\t\(p.category)\t\(p.version)\t\(p.broken)\t\(p.enabled)\t\(p.link)")
+            }
+            exit(0)
+        }
         if CommandLine.arguments.contains("--install-update") {
             GitHubUpdater.shared.check { result in
                 switch result {
