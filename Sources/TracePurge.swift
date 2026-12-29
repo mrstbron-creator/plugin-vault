@@ -505,6 +505,31 @@ enum TraceRemover {
         var remaining = 0
     }
 
+    static func adminScript(for adminItems: [TraceItem]) -> String {
+        let trash = NSHomeDirectory() + "/.Trash"
+        var body = "#!/bin/bash\nset -u\n"
+        for item in adminItems {
+            let uid = String(UUID().uuidString.prefix(8))
+            if item.action == "admin" {
+                let name = (item.path as NSString).lastPathComponent
+                let dest = trash + "/\(uid)-\(name)"
+                body += "if mv -n \(shQuote(item.path)) \(shQuote(dest)) 2>/dev/null; then printf 'OK|%s\\n' \(shQuote(item.path)); else printf 'FAIL|%s\\n' \(shQuote(item.path)); fi\n"
+            } else if item.action == "forget" {
+                if item.path.hasPrefix("pkgutil:") {
+                    let pkg = String(item.path.dropFirst("pkgutil:".count))
+                    body += "if /usr/sbin/pkgutil --forget \(shQuote(pkg)) >/dev/null 2>&1; then printf 'OK|%s\\n' \(shQuote(item.path)); else printf 'FAIL|%s\\n' \(shQuote(item.path)); fi\n"
+                } else {
+                    let pkg = ((item.path as NSString).lastPathComponent as NSString).deletingPathExtension
+                    let name = (item.path as NSString).lastPathComponent
+                    let dest = trash + "/\(uid)-\(name)"
+                    body += "if mv -n \(shQuote(item.path)) \(shQuote(dest)) 2>/dev/null && /usr/sbin/pkgutil --forget \(shQuote(pkg)) >/dev/null 2>&1; then printf 'OK|%s\\n' \(shQuote(item.path)); else printf 'FAIL|%s\\n' \(shQuote(item.path)); fi\n"
+                }
+            }
+        }
+        body += "exit 0\n"
+        return body
+    }
+
     static func remove(_ items: [TraceItem], vendors: [String], plugins: [Plugin],
                        completion: @escaping (Result) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
@@ -566,27 +591,7 @@ enum TraceRemover {
             // Системные пути и receipts — одним запросом с правами администратора.
             let adminItems = items.filter { $0.action == "admin" || $0.action == "forget" }
             if !adminItems.isEmpty {
-                let trash = NSHomeDirectory() + "/.Trash"
-                var body = "#!/bin/bash\nset -u\n"
-                for item in adminItems {
-                    let uid = String(UUID().uuidString.prefix(8))
-                    if item.action == "admin" {
-                        let name = (item.path as NSString).lastPathComponent
-                        let dest = trash + "/\(uid)-\(name)"
-                        body += "if mv -n \(shQuote(item.path)) \(shQuote(dest)) 2>/dev/null; then printf 'OK|%s\\n' \(shQuote(item.path)); else printf 'FAIL|%s\\n' \(shQuote(item.path)); fi\n"
-                    } else if item.action == "forget" {
-                        if item.path.hasPrefix("pkgutil:") {
-                            let pkg = String(item.path.dropFirst("pkgutil:".count))
-                            body += "if /usr/sbin/pkgutil --forget \(shQuote(pkg)) >/dev/null 2>&1; then printf 'OK|%s\\n' \(shQuote(item.path)); else printf 'FAIL|%s\\n' \(shQuote(item.path)); fi\n"
-                        } else {
-                            let pkg = ((item.path as NSString).lastPathComponent as NSString).deletingPathExtension
-                            let name = (item.path as NSString).lastPathComponent
-                            let dest = trash + "/\(uid)-\(name)"
-                            body += "if mv -n \(shQuote(item.path)) \(shQuote(dest)) 2>/dev/null && /usr/sbin/pkgutil --forget \(shQuote(pkg)) >/dev/null 2>&1; then printf 'OK|%s\\n' \(shQuote(item.path)); else printf 'FAIL|%s\\n' \(shQuote(item.path)); fi\n"
-                        }
-                    }
-                }
-                body += "exit 0\n"
+                let body = adminScript(for: adminItems)
                 var okCount = 0
                 var failed: [String] = []
                 if let result = TraceFinder.runAdminScript(body, timeout: 180) {

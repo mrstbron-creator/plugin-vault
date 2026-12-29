@@ -31,6 +31,10 @@ Get the ready build from **[Releases](../../releases)** (`PluginVault-<version>.
 
 On launch the app checks the latest GitHub release. If a newer version is available, a banner **"Update available …"** and a dialog with an **"Update"** button appear: the app downloads the archive, replaces itself and restarts. You can also check manually with the down-arrow button on the toolbar.
 
+**Update signature:** the update archive is signed with Ed25519. The app embeds the public key (`Resources/UpdatePublicKey.txt`) and refuses an archive without a valid signature. The private key stays local in `.signing/ed25519_private.b64` and is never committed. The new `.app` code signature is also validated with `SecStaticCodeCheckValidity`.
+
+**Developer ID and notarization:** if a `Developer ID Application` certificate is present, `build.sh` signs with it. Set `NOTARY_PROFILE` for `notarytool` to notarize in `release.sh`. Without a certificate the build remains ad-hoc, and Gatekeeper will warn on other Macs.
+
 **How to publish an update:**
 
 1. Bump the version in `build.sh` (or pass it to the script).

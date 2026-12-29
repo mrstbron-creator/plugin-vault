@@ -308,21 +308,21 @@ final class GitHubUpdater {
         BACKUP="${APP}.backup-$(date +%s)"
         if ! mv "$APP" "$BACKUP" 2>/dev/null; then
           printf 'Не удалось переместить приложение (нет прав?)' > "$STATUS"
-          open "$APP" 2>/dev/null
+          open -n "$APP" 2>/dev/null
           exit 1
         fi
         if ! ditto "$NEW" "$APP" 2>/dev/null; then
           printf 'Не удалось скопировать новую версию' > "$STATUS"
           rm -rf "$APP"
           mv "$BACKUP" "$APP" 2>/dev/null
-          open "$APP" 2>/dev/null
+          open -n "$APP" 2>/dev/null
           exit 1
         fi
-        if ! open "$APP" 2>/dev/null; then
+        if ! open -n "$APP" 2>/dev/null; then
           printf 'Новое приложение не запустилось, возвращена старая версия' > "$STATUS"
           rm -rf "$APP"
           mv "$BACKUP" "$APP" 2>/dev/null
-          open "$APP" 2>/dev/null
+          open -n "$APP" 2>/dev/null
           exit 1
         fi
         sleep 2
@@ -331,11 +331,12 @@ final class GitHubUpdater {
           pkill -f "$APP/Contents/MacOS/PluginVault" 2>/dev/null
           rm -rf "$APP"
           mv "$BACKUP" "$APP" 2>/dev/null
-          open "$APP" 2>/dev/null
+          open -n "$APP" 2>/dev/null
           exit 1
         fi
         printf 'OK' > "$STATUS"
         rm -rf "$BACKUP" "$WORK"
+        rm -f "$0"
         exit 0
         """
         try script.write(toFile: scriptPath, atomically: true, encoding: .utf8)

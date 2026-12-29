@@ -1469,6 +1469,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let quoted = csv.contains("\"Test;\"\"Plug\"\"\nLine\"")
             print("CSV bom=\(bom) quoted=\(quoted)")
             if !(bom && quoted) { ok = false }
+            let r1 = TraceItem(path: "/var/db/receipts/test.one.plist", kind: "Квитанция", bytes: 0,
+                               isSystem: true, action: "forget", note: "пакет test.one")
+            let r2 = TraceItem(path: "/var/db/receipts/test.two.plist", kind: "Квитанция", bytes: 0,
+                               isSystem: true, action: "forget", note: "пакет test.two")
+            let adminScript = TraceRemover.adminScript(for: [r1, r2])
+            let receiptLines = adminScript.components(separatedBy: "\n").filter { $0.contains(".plist") }
+            let uniqueReceipts = Set(receiptLines).count == receiptLines.count && receiptLines.count == 2
+            let noInterpolationBug = !adminScript.contains("\\(")
+            print("RECEIPTS unique=\(uniqueReceipts) literal=\(!noInterpolationBug)")
+            if !(uniqueReceipts && noInterpolationBug) { ok = false }
+            let adminDir = TraceFinder.adminDirectory()
+            let perms = (try? FileManager.default.attributesOfItem(atPath: adminDir)[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            print("ADMIN perms=\(String(perms & 0o777, radix: 8))")
+            if (perms & 0o777) != 0o700 { ok = false }
+
             print(ok ? "SELFTEST OK" : "SELFTEST FAILED")
             exit(ok ? 0 : 1)
         }
