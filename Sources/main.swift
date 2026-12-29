@@ -50,7 +50,7 @@ func scanPlugins(full: Bool = false) -> [Plugin] {
 // MARK: - Цвета
 
 enum Palette {
-    static let accent = NSColor(srgbRed: 0.48, green: 0.36, blue: 0.98, alpha: 1)
+    static let accent = AmpTheme.red
     static func vendor(_ v: String) -> NSColor {
         let list: [NSColor] = [
             NSColor(srgbRed: 0.36, green: 0.62, blue: 0.98, alpha: 1),
@@ -409,9 +409,9 @@ final class PluginIconStore {
 
 // MARK: - Мелкие вью
 
-func makeLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) -> NSTextField {
+func makeLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = AmpTheme.cream) -> NSTextField {
     let l = NSTextField(labelWithString: text)
-    l.font = .systemFont(ofSize: size, weight: weight)
+    l.font = AmpTheme.bodyFont(size, weight: weight)
     l.textColor = color
     l.lineBreakMode = .byTruncatingTail
     return l
@@ -426,6 +426,73 @@ func badge(_ text: String, color: NSColor) -> NSTextField {
     l.layer?.cornerRadius = 4
     l.sizeToFit()
     return l
+}
+
+final class AmpHeaderView: NSView {
+    let fastKnob: AmpKnob
+    let fullKnob: AmpKnob
+    let lamp = AmpLampView()
+    let statusLabel = NSTextField(labelWithString: "")
+    private let titleLabel = NSTextField(labelWithString: "PLUGIN VAULT")
+    private let subtitleLabel = NSTextField(labelWithString: "МЕНЕДЖЕР АУДИОПЛАГИНОВ")
+
+    init(onFast: @escaping () -> Void, onFull: @escaping () -> Void) {
+        self.fastKnob = AmpKnob(caption: "БЫСТРЫЙ", tooltip: "Быстрое сканирование через Spotlight", action: onFast)
+        self.fullKnob = AmpKnob(caption: "ПОЛНЫЙ", tooltip: "Полное сканирование всех дисков и папок", action: onFull)
+        super.init(frame: .zero)
+        titleLabel.font = AmpTheme.titleFont(32)
+        titleLabel.textColor = AmpTheme.ink
+        titleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.font = AmpTheme.bodyFont(10, weight: .bold)
+        subtitleLabel.textColor = AmpTheme.ink.withAlphaComponent(0.72)
+        statusLabel.font = AmpTheme.bodyFont(10, weight: .bold)
+        statusLabel.textColor = AmpTheme.ink
+        statusLabel.alignment = .right
+        addSubview(titleLabel)
+        addSubview(subtitleLabel)
+        addSubview(statusLabel)
+        addSubview(lamp)
+        addSubview(fastKnob)
+        addSubview(fullKnob)
+        setScanning(false, text: "ГОТОВ")
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setScanning(_ scanning: Bool, text: String) {
+        lamp.isOn = scanning
+        statusLabel.stringValue = text
+        fastKnob.isSpinning = scanning
+        fullKnob.isSpinning = scanning
+        setAccessibilityLabel("Статус: \(text)")
+    }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        titleLabel.frame = NSRect(x: 24, y: h - 48, width: min(460, bounds.width - 430), height: 40)
+        subtitleLabel.frame = NSRect(x: 26, y: 14, width: min(440, bounds.width - 430), height: 16)
+        let statusW: CGFloat = 150
+        let statusX = bounds.width - statusW - 20
+        statusLabel.frame = NSRect(x: statusX, y: h / 2 - 8, width: statusW, height: 16)
+        lamp.frame = NSRect(x: statusX - 26, y: h / 2 - 9, width: 18, height: 18)
+        let knobW: CGFloat = 104
+        let knobH: CGFloat = h - 6
+        fullKnob.frame = NSRect(x: lamp.frame.minX - 12 - knobW, y: 2, width: knobW, height: knobH)
+        fastKnob.frame = NSRect(x: fullKnob.frame.minX - knobW, y: 2, width: knobW, height: knobH)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        AmpTheme.brass.setFill()
+        bounds.fill()
+        for y in stride(from: 10, to: bounds.height - 2, by: 3) {
+            NSColor.black.withAlphaComponent(0.045).setFill()
+            NSRect(x: 0, y: y, width: bounds.width, height: 1).fill()
+        }
+        NSColor.black.setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: 6).fill()
+        AmpTheme.cream.setFill()
+        NSRect(x: 0, y: 7, width: bounds.width, height: 2).fill()
+    }
 }
 
 final class GlyphView: NSView {
@@ -486,17 +553,17 @@ final class SidebarRow: NSView {
     private let titleLabel: NSTextField
     private let countLabel: NSTextField
     private let iconView: NSImageView
+    private let tintColor: NSColor
     private let onClick: () -> Void
 
     init(icon: String, title: String, count: Int, tint: NSColor, key: String, onClick: @escaping () -> Void) {
         self.key = key
         self.onClick = onClick
-        self.titleLabel = makeLabel(title, size: 12, weight: .medium)
-        self.countLabel = makeLabel("\(count)", size: 10, weight: .medium, color: .secondaryLabelColor)
+        self.tintColor = tint
+        self.titleLabel = makeLabel(title, size: 13, weight: .medium, color: AmpTheme.cream)
+        self.countLabel = makeLabel("\(count)", size: 11, weight: .medium, color: AmpTheme.creamDim)
         self.iconView = NSImageView()
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 6
         iconView.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
         iconView.contentTintColor = tint
         iconView.frame = NSRect(x: 8, y: 4, width: 16, height: 16)
@@ -506,8 +573,23 @@ final class SidebarRow: NSView {
         countLabel.alignment = .right
         countLabel.frame = NSRect(x: 170, y: 4, width: 34, height: 16)
         addSubview(countLabel)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("\(title), \(count)")
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
+    override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76 {
+            onClick()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
 
     override func layout() {
         super.layout()
@@ -518,18 +600,33 @@ final class SidebarRow: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         if isActive {
-            Palette.accent.withAlphaComponent(0.85).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-            titleLabel.textColor = .white
-            countLabel.textColor = .white.withAlphaComponent(0.8)
+            AmpTheme.red.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
+            NSColor.black.setStroke()
+            let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 3, yRadius: 3)
+            border.lineWidth = 1.5
+            border.stroke()
+            titleLabel.textColor = AmpTheme.cream
+            countLabel.textColor = AmpTheme.cream.withAlphaComponent(0.85)
+            iconView.contentTintColor = AmpTheme.cream
         } else {
-            titleLabel.textColor = .labelColor
-            countLabel.textColor = .secondaryLabelColor
+            titleLabel.textColor = AmpTheme.cream
+            countLabel.textColor = AmpTheme.creamDim
+            iconView.contentTintColor = tintColor
+        }
+        if window?.firstResponder === self {
+            AmpTheme.cream.setStroke()
+            let focus = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 3, yRadius: 3)
+            focus.lineWidth = 2
+            focus.stroke()
         }
         super.draw(dirtyRect)
     }
 
-    override func mouseDown(with event: NSEvent) { onClick() }
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        onClick()
+    }
 }
 
 final class SidebarView: NSView {
@@ -537,25 +634,43 @@ final class SidebarView: NSView {
     private let stack = NSStackView()
     private var rows: [SidebarRow] = []
     private let onSelect: () -> Void
+    private let onPurge: () -> Void
 
-    init(model: AppModel, onSelect: @escaping () -> Void) {
+    init(model: AppModel, onSelect: @escaping () -> Void, onPurge: @escaping () -> Void) {
         self.model = model
         self.onSelect = onSelect
+        self.onPurge = onPurge
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 1).cgColor
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         addSubview(scroll)
+
+        let purge = AmpButton(title: "Удалить все следы…", style: .danger) { [weak self] in self?.onPurge() }
+        purge.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(purge)
+        let separator = NSView()
+        separator.wantsLayer = true
+        separator.layer?.backgroundColor = AmpTheme.cream.withAlphaComponent(0.28).cgColor
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(separator)
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 10),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
+            scroll.bottomAnchor.constraint(equalTo: separator.topAnchor, constant: -8),
+            separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            separator.bottomAnchor.constraint(equalTo: purge.topAnchor, constant: -8),
+            separator.heightAnchor.constraint(equalToConstant: 1),
+            purge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            purge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            purge.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            purge.heightAnchor.constraint(equalToConstant: 46)
         ])
+        setAccessibilityLabel("Разделы и производители")
 
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -588,7 +703,7 @@ final class SidebarView: NSView {
         }
         addHeader("ФОРМАТЫ")
         for (name, count) in model.formats {
-            addRow(icon: "square.stack.3d.up", title: name, count: count, tint: NSColor(srgbRed: 0.30, green: 0.72, blue: 0.95, alpha: 1))
+            addRow(icon: "square.stack.3d.up", title: name, count: count, tint: AmpTheme.brass)
         }
         addHeader("ПРОИЗВОДИТЕЛИ")
         for (name, count) in model.vendors {
@@ -608,13 +723,13 @@ final class SidebarView: NSView {
     }
 
     private func addHeader(_ text: String) {
-        let l = makeLabel(text, size: 10, weight: .bold, color: .secondaryLabelColor)
+        let l = makeLabel(text, size: 11, weight: .bold, color: AmpTheme.brass)
         let box = NSView()
         box.addSubview(l)
-        l.frame = NSRect(x: 8, y: 2, width: 200, height: 14)
+        l.frame = NSRect(x: 8, y: 4, width: 200, height: 16)
         box.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(box)
-        box.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        box.heightAnchor.constraint(equalToConstant: 28).isActive = true
         box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
     }
 
@@ -646,7 +761,7 @@ final class SidebarView: NSView {
         }
         row.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(row)
-        row.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        row.heightAnchor.constraint(equalToConstant: 44).isActive = true
         row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         rows.append(row)
     }
@@ -663,26 +778,33 @@ final class SidebarView: NSView {
             r.isActive = active
         }
     }
+
+    override func draw(_ dirtyRect: NSRect) {
+        AmpTheme.tolexPattern.setFill()
+        bounds.fill()
+        AmpTheme.cream.withAlphaComponent(0.18).setFill()
+        NSRect(x: bounds.maxX - 2, y: 0, width: 2, height: bounds.height).fill()
+    }
 }
 
 // MARK: - Строка таблицы
 
 final class PluginRowView: NSTableCellView {
     private let glyph: NSView
-    private let toggle: NSButton
-    private let nameLabel = makeLabel("", size: 13, weight: .semibold)
-    private let vendorLabel = makeLabel("", size: 11, color: .secondaryLabelColor)
-    private let formatBadge = makeLabel("", size: 10, weight: .semibold, color: Palette.accent)
-    private let sizeLabel = makeLabel("", size: 11, color: .secondaryLabelColor)
-    private let stateLabel = makeLabel("", size: 10, color: .tertiaryLabelColor)
+    private let toggle: AmpToggleButton
+    private let nameLabel = makeLabel("", size: 14, weight: .bold, color: AmpTheme.ink)
+    private let vendorLabel = makeLabel("", size: 11, color: AmpTheme.ink.withAlphaComponent(0.70))
+    private let formatBadge = makeLabel("", size: 10, weight: .bold, color: AmpTheme.red)
+    private let sizeLabel = makeLabel("", size: 11, color: AmpTheme.ink.withAlphaComponent(0.75))
+    private let stateLabel = makeLabel("", size: 10, weight: .medium, color: AmpTheme.ink.withAlphaComponent(0.55))
 
     init(plugin: Plugin, onToggle: @escaping () -> Void) {
-        self.glyph = GlyphView(plugin: plugin, size: 36)
-        self.toggle = NSButton(checkboxWithTitle: "", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
+        self.glyph = GlyphView(plugin: plugin, size: 38)
+        self.toggle = AmpToggleButton(isOn: plugin.enabled,
+                                      label: plugin.enabled ? "Выключить \(plugin.name)" : "Включить \(plugin.name)") {
+            onToggle()
+        }
         super.init(frame: .zero)
-        toggle.state = plugin.enabled ? .on : .off
-        toggle.toolTip = plugin.enabled ? "Выключить плагин" : "Включить плагин"
-        ButtonProxy.shared.actions[toggle] = onToggle
         addSubview(toggle)
         addSubview(glyph)
         addSubview(nameLabel)
@@ -692,26 +814,24 @@ final class PluginRowView: NSTableCellView {
         addSubview(stateLabel)
 
         nameLabel.stringValue = plugin.name
-        nameLabel.alphaValue = plugin.enabled ? 1 : 0.5
+        nameLabel.textColor = plugin.enabled ? AmpTheme.ink : AmpTheme.ink.withAlphaComponent(0.5)
         vendorLabel.stringValue = plugin.vendor + "  ·  " + plugin.modified
         formatBadge.stringValue = plugin.format
-        formatBadge.wantsLayer = true
-        formatBadge.layer?.cornerRadius = 4
         sizeLabel.stringValue = plugin.sizeText
         sizeLabel.alignment = .right
         if plugin.broken {
             stateLabel.stringValue = "битая ссылка"
-            stateLabel.textColor = .systemRed
-            nameLabel.textColor = .systemRed
+            stateLabel.textColor = AmpTheme.red
+            nameLabel.textColor = AmpTheme.red
         } else if !plugin.enabled {
             stateLabel.stringValue = "выключен"
-            stateLabel.textColor = .systemOrange
+            stateLabel.textColor = NSColor(srgbRed: 0.55, green: 0.36, blue: 0.05, alpha: 1)
         } else if plugin.isLinked {
             stateLabel.stringValue = "на диске"
-            stateLabel.textColor = .systemGreen
+            stateLabel.textColor = NSColor(srgbRed: 0.18, green: 0.42, blue: 0.22, alpha: 1)
         } else {
             stateLabel.stringValue = "в системе"
-            stateLabel.textColor = .tertiaryLabelColor
+            stateLabel.textColor = AmpTheme.ink.withAlphaComponent(0.55)
         }
         stateLabel.alignment = .right
     }
@@ -719,13 +839,31 @@ final class PluginRowView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        toggle.frame = NSRect(x: 8, y: (bounds.height - 16) / 2, width: 16, height: 16)
-        glyph.frame = NSRect(x: 32, y: (bounds.height - 36) / 2, width: 36, height: 36)
-        nameLabel.frame = NSRect(x: 78, y: bounds.height / 2 + 2, width: bounds.width - 250, height: 17)
-        vendorLabel.frame = NSRect(x: 78, y: bounds.height / 2 - 18, width: bounds.width - 270, height: 15)
+        toggle.frame = NSRect(x: 4, y: (bounds.height - 44) / 2, width: 44, height: 44)
+        glyph.frame = NSRect(x: 50, y: (bounds.height - 38) / 2, width: 38, height: 38)
+        nameLabel.frame = NSRect(x: 98, y: bounds.height / 2 + 2, width: bounds.width - 270, height: 18)
+        vendorLabel.frame = NSRect(x: 98, y: bounds.height / 2 - 19, width: bounds.width - 290, height: 15)
         formatBadge.frame = NSRect(x: bounds.width - 168, y: bounds.height / 2 + 2, width: 60, height: 16)
-        sizeLabel.frame = NSRect(x: bounds.width - 168, y: bounds.height / 2 - 18, width: 60, height: 15)
+        sizeLabel.frame = NSRect(x: bounds.width - 168, y: bounds.height / 2 - 19, width: 60, height: 15)
         stateLabel.frame = NSRect(x: bounds.width - 104, y: bounds.height / 2 - 8, width: 92, height: 14)
+    }
+}
+
+final class AmpTableRowView: NSTableRowView {
+    override var isOpaque: Bool { true }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        AmpTheme.cream.setFill()
+        bounds.fill()
+        AmpTheme.ink.withAlphaComponent(0.12).setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        AmpTheme.brass.setFill()
+        bounds.fill()
+        NSColor.black.withAlphaComponent(0.45).setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
     }
 }
 
@@ -737,7 +875,7 @@ final class ThreePaneSplit: NSSplitView {
         super.layout()
         if !didInit && bounds.width > 500 && subviews.count == 3 {
             didInit = true
-            setPosition(230, ofDividerAt: 0)
+            setPosition(260, ofDividerAt: 0)
             setPosition(bounds.width - 340, ofDividerAt: 1)
         }
     }
@@ -749,10 +887,10 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     private var sidebar: SidebarView!
     private var detailContainer: NSView!
     private var splitView: NSSplitView?
-    private var progress: NSProgressIndicator?
+    private var headerView: AmpHeaderView?
     private var statusLabel: NSTextField!
     private var countLabel: NSTextField!
-    private var searchField: NSSearchField!
+    private var searchField: NSTextField!
     private var updateButton: NSButton?
     private var updateBanner: NSView?
     private var updateBannerLabel: NSTextField?
@@ -769,7 +907,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         window.title = "Plugin Vault"
         window.center()
         window.appearance = NSAppearance(named: .darkAqua)
-        window.minSize = NSSize(width: 1000, height: 620)
+        window.backgroundColor = AmpTheme.tolex
+        window.minSize = NSSize(width: 1000, height: 660)
         self.init(window: window)
         buildUI()
         model.onChange = { [weak self] in self?.reload() }
@@ -778,85 +917,121 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             guard let self else { return }
             self.model.scan { [weak self] in self?.stopScanUI() }
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, let split = self.splitView else { return }
+            split.setPosition(260, ofDividerAt: 0)
+            split.setPosition(split.bounds.width - 340, ofDividerAt: 1)
+        }
     }
 
     private func buildUI() {
         guard let window, let content = window.contentView else { return }
 
-        sidebar = SidebarView(model: model) { [weak self] in self?.reload() }
+        let header = AmpHeaderView(onFast: { [weak self] in self?.doScan() },
+                                   onFull: { [weak self] in self?.doFullScan() })
+        header.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(header)
+        self.headerView = header
 
-        let listPane = NSView()
-        listPane.wantsLayer = true
-        listPane.layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 1).cgColor
+        sidebar = SidebarView(model: model,
+                              onSelect: { [weak self] in self?.reload() },
+                              onPurge: { [weak self] in self?.doPurgeTraces() })
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.widthAnchor.constraint(equalToConstant: 260).isActive = true
 
-        // верхняя панель: поиск + кнопки-иконки (стек, наложения невозможны)
-        searchField = NSSearchField()
-        searchField.placeholderString = "Поиск плагина, бренда или пути"
+        let listPane = TolexView()
+
+        // верхняя панель: поиск и прямоугольные кнопки
+        searchField = NSTextField()
+        searchField.isEditable = true
+        searchField.isSelectable = true
+        searchField.isBordered = false
+        searchField.drawsBackground = false
+        searchField.wantsLayer = true
+        searchField.layer?.backgroundColor = AmpTheme.cream.cgColor
+        searchField.layer?.borderWidth = 2
+        searchField.layer?.borderColor = NSColor.black.cgColor
+        searchField.layer?.cornerRadius = 0
+        searchField.textColor = AmpTheme.ink
+        searchField.font = AmpTheme.bodyFont(13)
+        searchField.focusRingType = .none
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        searchField.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        searchField.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
+        if let cell = searchField.cell as? NSTextFieldCell {
+            cell.usesSingleLineMode = true
+            cell.placeholderAttributedString = NSAttributedString(
+                string: "Поиск плагина, бренда или пути",
+                attributes: [.font: AmpTheme.bodyFont(13), .foregroundColor: AmpTheme.ink.withAlphaComponent(0.58)])
+        }
+        searchField.setAccessibilityLabel("Поиск плагина, бренда или пути")
 
-        let scanBtn = makeIconButton("arrow.clockwise", tooltip: "Сканировать весь Mac (быстро, через Spotlight)") { [weak self] in self?.doScan() }
-        let fullBtn = makeIconButton("magnifyingglass", tooltip: "Полное сканирование: обойти все диски и папки (дольше, но находит всё)") { [weak self] in self?.doFullScan() }
-        let moveBtn = makeIconButton("externaldrive", tooltip: "Перенести VST3/VST на внешний диск") { [weak self] in self?.doMove() }
-        let exportBtn = makeIconButton("square.and.arrow.up", tooltip: "Экспорт списка в CSV") { [weak self] in self?.doExport() }
-        let selBtn = makeIconButton("checkmark.circle", tooltip: "Выбрать все в списке") { [weak self] in self?.selectAllRows() }
-        let traceBtn = makeIconButton("sparkles", tooltip: "Удалить все следы производителя: плагины, кэши, receipts, активацию, историю") { [weak self] in self?.doPurgeTraces() }
-        traceBtn.contentTintColor = .systemPurple
-        let updateBtn = makeIconButton("arrow.down.circle", tooltip: "Проверить обновления") { [weak self] in self?.manualCheckUpdates() }
+        let moveBtn = makeAmpButton("На диск", .cream) { [weak self] in self?.doMove() }
+        let exportBtn = makeAmpButton("Экспорт CSV", .cream) { [weak self] in self?.doExport() }
+        let selBtn = makeAmpButton("Выбрать все", .cream) { [weak self] in self?.selectAllRows() }
+        let updateBtn = makeAmpButton("Обновления", .brass) { [weak self] in self?.manualCheckUpdates() }
         self.updateButton = updateBtn
-        let delBtn = makeIconButton("trash", tooltip: "Удалить выбранные в Корзину") { [weak self] in self?.doDelete() }
-        delBtn.contentTintColor = .systemRed
+        let delBtn = makeAmpButton("Удалить", .danger) { [weak self] in self?.doDelete() }
 
-        let bar = NSStackView(views: [searchField, scanBtn, fullBtn, moveBtn, exportBtn, selBtn, traceBtn, updateBtn, delBtn])
-        bar.orientation = .horizontal
-        bar.spacing = 8
-        bar.alignment = .centerY
+        let row1 = NSStackView(views: [searchField, moveBtn, exportBtn])
+        row1.orientation = .horizontal
+        row1.spacing = 8
+        row1.alignment = .centerY
+        row1.translatesAutoresizingMaskIntoConstraints = false
+        let row2 = NSStackView(views: [selBtn, updateBtn, delBtn])
+        row2.orientation = .horizontal
+        row2.spacing = 8
+        row2.alignment = .centerY
+        row2.translatesAutoresizingMaskIntoConstraints = false
+
+        let bar = NSStackView(views: [row1, row2])
+        bar.orientation = .vertical
+        bar.alignment = .leading
+        bar.spacing = 6
         bar.translatesAutoresizingMaskIntoConstraints = false
         listPane.addSubview(bar)
 
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: listPane.topAnchor, constant: 10),
+            row1.widthAnchor.constraint(equalTo: bar.widthAnchor),
+            row2.widthAnchor.constraint(equalTo: bar.widthAnchor),
             bar.leadingAnchor.constraint(equalTo: listPane.leadingAnchor, constant: 12),
             bar.trailingAnchor.constraint(equalTo: listPane.trailingAnchor, constant: -12),
-            bar.heightAnchor.constraint(equalToConstant: 30)
+            bar.topAnchor.constraint(equalTo: listPane.topAnchor, constant: 12),
+            bar.heightAnchor.constraint(equalToConstant: 94)
         ])
 
         // баннер доступного обновления (скрыт, пока обновлений нет)
         let banner = NSView()
         banner.wantsLayer = true
-        banner.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.16).cgColor
-        banner.layer?.cornerRadius = 6
+        banner.layer?.backgroundColor = AmpTheme.brass.withAlphaComponent(0.96).cgColor
+        banner.layer?.borderWidth = 2
+        banner.layer?.borderColor = NSColor.black.cgColor
+        banner.layer?.cornerRadius = 0
         banner.translatesAutoresizingMaskIntoConstraints = false
         banner.isHidden = true
         listPane.addSubview(banner)
         self.updateBanner = banner
 
-        let ubLabel = makeLabel("", size: 12, weight: .medium)
+        let ubLabel = makeLabel("", size: 12, weight: .bold, color: AmpTheme.ink)
         ubLabel.translatesAutoresizingMaskIntoConstraints = false
         ubLabel.lineBreakMode = .byTruncatingTail
         banner.addSubview(ubLabel)
         self.updateBannerLabel = ubLabel
 
-        let ubGo = NSButton(title: "Обновить", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
-        ubGo.bezelStyle = .rounded
-        ubGo.controlSize = .small
+        let ubGo = AmpButton(title: "Обновить", style: .cream) { [weak self] in self?.installPendingUpdate() }
         ubGo.translatesAutoresizingMaskIntoConstraints = false
         banner.addSubview(ubGo)
-        ButtonProxy.shared.actions[ubGo] = { [weak self] in self?.installPendingUpdate() }
         self.updateNowButton = ubGo
 
-        let ubHide = NSButton(title: "×", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
-        ubHide.bezelStyle = .inline
-        ubHide.translatesAutoresizingMaskIntoConstraints = false
-        banner.addSubview(ubHide)
-        ButtonProxy.shared.actions[ubHide] = { [weak self] in
+        let ubHide = AmpButton(title: "×", style: .dark) { [weak self] in
             self?.updateBanner?.isHidden = true
             self?.updateBannerHeight?.constant = 0
         }
+        ubHide.translatesAutoresizingMaskIntoConstraints = false
+        banner.addSubview(ubHide)
 
         let bannerHeight = banner.heightAnchor.constraint(equalToConstant: 0)
         self.updateBannerHeight = bannerHeight
@@ -878,16 +1053,18 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
+        scroll.drawsBackground = true
+        scroll.backgroundColor = AmpTheme.cream
         listPane.addSubview(scroll)
 
         table.dataSource = self
         table.delegate = self
         table.headerView = nil
-        table.rowHeight = 56
+        table.rowHeight = 64
         table.allowsMultipleSelection = true
-        table.backgroundColor = .clear
+        table.backgroundColor = AmpTheme.cream
         table.selectionHighlightStyle = .regular
+        table.intercellSpacing = NSSize(width: 0, height: 0)
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
         col.resizingMask = .autoresizingMask
         table.addTableColumn(col)
@@ -896,23 +1073,19 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let footer = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
         listPane.addSubview(footer)
-        countLabel = makeLabel("", size: 11, color: .secondaryLabelColor)
-        statusLabel = makeLabel("", size: 11, color: .secondaryLabelColor)
+        countLabel = makeLabel("", size: 11, weight: .medium, color: AmpTheme.creamDim)
+        statusLabel = makeLabel("", size: 11, color: AmpTheme.creamDim)
         statusLabel.alignment = .right
         for l in [countLabel!, statusLabel!] {
             l.translatesAutoresizingMaskIntoConstraints = false
             footer.addSubview(l)
         }
-        let logosBtn = NSButton(title: "Логотипы", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
-        logosBtn.bezelStyle = .inline
-        logosBtn.controlSize = .small
-        logosBtn.font = .systemFont(ofSize: 11)
+        let logosBtn = AmpButton(title: "Логотипы", style: .dark) {
+            NSWorkspace.shared.open(LogoStore.shared.folder)
+        }
         logosBtn.toolTip = "Открыть папку логотипов производителей"
         logosBtn.translatesAutoresizingMaskIntoConstraints = false
         footer.addSubview(logosBtn)
-        ButtonProxy.shared.actions[logosBtn] = {
-            NSWorkspace.shared.open(LogoStore.shared.folder)
-        }
 
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 8),
@@ -923,7 +1096,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             footer.leadingAnchor.constraint(equalTo: listPane.leadingAnchor, constant: 14),
             footer.trailingAnchor.constraint(equalTo: listPane.trailingAnchor, constant: -14),
             footer.bottomAnchor.constraint(equalTo: listPane.bottomAnchor),
-            footer.heightAnchor.constraint(equalToConstant: 26),
+            footer.heightAnchor.constraint(equalToConstant: 48),
             countLabel.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
             countLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             statusLabel.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
@@ -933,9 +1106,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         ])
 
         // детальная панель
-        let detail = NSView()
-        detail.wantsLayer = true
-        detail.layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1).cgColor
+        let detail = TolexView()
         detailContainer = detail
 
         let split = ThreePaneSplit()
@@ -943,7 +1114,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         split.dividerStyle = .thin
         split.delegate = self
         split.translatesAutoresizingMaskIntoConstraints = false
-        sidebar.frame = NSRect(x: 0, y: 0, width: 230, height: 780)
+        sidebar.frame = NSRect(x: 0, y: 0, width: 260, height: 780)
         listPane.frame = NSRect(x: 0, y: 0, width: 700, height: 780)
         detail.frame = NSRect(x: 0, y: 0, width: 340, height: 780)
         let panes: [NSView] = [sidebar, listPane, detail]
@@ -954,25 +1125,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         split.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
         split.setHoldingPriority(.defaultLow, forSubviewAt: 1)
         split.setHoldingPriority(.defaultHigh, forSubviewAt: 2)
-        let bar2 = NSProgressIndicator()
-        bar2.style = .bar
-        bar2.isIndeterminate = true
-        bar2.controlSize = .small
-        bar2.isDisplayedWhenStopped = false
-        bar2.translatesAutoresizingMaskIntoConstraints = false
-        listPane.addSubview(bar2)
-        NSLayoutConstraint.activate([
-            bar2.leadingAnchor.constraint(equalTo: listPane.leadingAnchor),
-            bar2.trailingAnchor.constraint(equalTo: listPane.trailingAnchor),
-            bar2.bottomAnchor.constraint(equalTo: listPane.bottomAnchor),
-            bar2.heightAnchor.constraint(equalToConstant: 3)
-        ])
-        self.progress = bar2
-
         content.addSubview(split)
 
         NSLayoutConstraint.activate([
-            split.topAnchor.constraint(equalTo: content.topAnchor),
+            header.topAnchor.constraint(equalTo: content.topAnchor),
+            header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: 96),
+            split.topAnchor.constraint(equalTo: header.bottomAnchor),
             split.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             split.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             split.bottomAnchor.constraint(equalTo: content.bottomAnchor)
@@ -981,6 +1141,13 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         self.splitView = split
 
         showDetail(nil)
+    }
+
+    private func makeAmpButton(_ title: String, _ style: AmpButton.Style, action: @escaping () -> Void) -> AmpButton {
+        let b = AmpButton(title: title, style: style, action: action)
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        return b
     }
 
     private func makeIconButton(_ symbol: String, tooltip: String, action: @escaping () -> Void) -> NSButton {
@@ -1014,14 +1181,12 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     private func startScanUI(_ text: String) {
         statusLabel.stringValue = text
-        progress?.isHidden = false
-        progress?.startAnimation(nil)
+        headerView?.setScanning(true, text: "СКАНИРУЮ…")
     }
 
     private func stopScanUI() {
-        progress?.stopAnimation(nil)
-        progress?.isHidden = true
         statusLabel.stringValue = "Готов: \(model.plugins.count) плагинов"
+        headerView?.setScanning(false, text: "ГОТОВ")
         if !initialUpdateChecked {
             initialUpdateChecked = true
             checkUpdates(silent: true)
@@ -1068,7 +1233,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         pendingUpdate = release
         updateBannerLabel?.stringValue = "Доступно обновление \(release.version) (у вас \(GitHubUpdater.shared.currentVersion))"
         updateBanner?.isHidden = false
-        updateBannerHeight?.constant = 36
+        updateBannerHeight?.constant = 48
         updateButton?.toolTip = "Доступно обновление \(release.version)"
         updateButton?.contentTintColor = .systemGreen
         if alert { promptUpdate(release) }
@@ -1333,7 +1498,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     private func showDetail(_ plugin: Plugin?) {
         detailContainer.subviews.forEach { $0.removeFromSuperview() }
         guard let p = plugin else {
-            let l = makeLabel("Выберите плагин", size: 12, color: .secondaryLabelColor)
+            let l = makeLabel("Выберите плагин", size: 13, weight: .medium, color: AmpTheme.creamDim)
             l.translatesAutoresizingMaskIntoConstraints = false
             detailContainer.addSubview(l)
             NSLayoutConstraint.activate([l.centerXAnchor.constraint(equalTo: detailContainer.centerXAnchor),
@@ -1344,7 +1509,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let glyph = GlyphView(plugin: p, size: 56)
         glyph.translatesAutoresizingMaskIntoConstraints = false
         let name = makeLabel(p.name, size: 15, weight: .bold)
-        let vendor = makeLabel(p.vendor, size: 11, color: .secondaryLabelColor)
+        let vendor = makeLabel(p.vendor, size: 11, color: AmpTheme.creamDim)
         let fm = makeLabel(p.format + "  ·  " + p.category, size: 10, weight: .semibold, color: Palette.accent)
 
         let head = NSStackView(views: [glyph, { let v = NSStackView(views: [name, vendor, fm]); v.orientation = .vertical; v.alignment = .leading; v.spacing = 1; return v }()])
@@ -1359,7 +1524,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         ]
         var infoViews: [NSView] = []
         for (k, v) in rows {
-            let key = makeLabel(k, size: 11, color: .secondaryLabelColor)
+            let key = makeLabel(k, size: 11, color: AmpTheme.creamDim)
             key.setContentHuggingPriority(.defaultHigh, for: .horizontal)
             let val = makeLabel(v, size: 11, weight: .medium)
             let line = NSStackView(views: [key, val])
@@ -1369,12 +1534,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             infoViews.append(line)
         }
 
-        let pathTitle = makeLabel("ПУТЬ", size: 9, weight: .bold, color: .secondaryLabelColor)
-        let path = makeLabel(p.shortPath, size: 10, color: .secondaryLabelColor)
+        let pathTitle = makeLabel("ПУТЬ", size: 10, weight: .bold, color: AmpTheme.brass)
+        let path = makeLabel(p.shortPath, size: 11, color: AmpTheme.creamDim)
         path.lineBreakMode = .byTruncatingMiddle
         path.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
 
-        let reveal = NSButton(title: "Показать в Finder", target: ButtonProxy.shared, action: #selector(ButtonProxy.fire))
+        let reveal = AmpButton(title: "Показать в Finder", style: .cream) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p.path)])
+        }
 
         let stack = NSStackView(views: [head, NSBox.separator(), NSStackView(views: infoViews), NSBox.separator(), pathTitle, path, reveal])
         stack.orientation = .vertical
@@ -1387,12 +1554,15 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             stack.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: detailContainer.trailingAnchor, constant: -16)
         ])
-        ButtonProxy.shared.actions[reveal] = { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p.path)]) }
     }
 
     // MARK: NSTableView
 
     func numberOfRows(in tableView: NSTableView) -> Int { model.filtered.count }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        return AmpTableRowView()
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let p = model.filtered[row]
@@ -1433,6 +1603,7 @@ extension NSBox {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var controller: MainWindowController?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AmpTheme.registerFonts()
 #if DEBUG
         if let idx = CommandLine.arguments.firstIndex(of: "--verify-update"), idx + 2 < CommandLine.arguments.count {
             let zip = CommandLine.arguments[idx + 1]

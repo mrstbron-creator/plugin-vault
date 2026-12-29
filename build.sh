@@ -36,6 +36,8 @@ rm -f /tmp/pv-arm64 /tmp/pv-x86_64
 echo "==> Копирование иконки…"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/UpdatePublicKey.txt "$APP/Contents/Resources/UpdatePublicKey.txt"
+mkdir -p "$APP/Contents/Resources/Fonts"
+cp Resources/Fonts/*.ttf "$APP/Contents/Resources/Fonts/"
 
 echo "==> Info.plist…"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -51,11 +53,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleName</key><string>Plugin Vault</string>
 	<key>CFBundleDisplayName</key><string>Plugin Vault</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>2.1.2</string>
-	<key>CFBundleVersion</key><string>212</string>
+	<key>CFBundleShortVersionString</key><string>2.2.0</string>
+	<key>CFBundleVersion</key><string>220</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>ATSApplicationFontsPath</key><string>Fonts</string>
 </dict>
 </plist>
 PLIST
