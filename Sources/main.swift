@@ -617,7 +617,7 @@ final class SidebarView: NSView {
         }
         addHeader("ФОРМАТЫ")
         for (name, count) in model.formats {
-            addRow(icon: "square.stack.3d.up", title: name, count: count, tint: .systemCyan)
+            addRow(icon: "square.stack.3d.up", title: name, count: count, tint: NSColor(srgbRed: 0.30, green: 0.72, blue: 0.95, alpha: 1))
         }
         addHeader("ПРОИЗВОДИТЕЛИ")
         for (name, count) in model.vendors {
