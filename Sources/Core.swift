@@ -79,7 +79,6 @@ enum PluginCore {
         if path.contains("/Contents/PlugIns/") || path.contains(".bundle/Contents/") { return true }
         if path.contains("/node_modules/") { return true }
         if path.contains("/PluginVault/Disabled") || path.contains("/PluginVault/Deleted") { return true }
-        if path.contains("/PLAGIN/_removed") { return true }
         return false
     }
 
@@ -89,7 +88,6 @@ enum PluginCore {
         if path.contains("/.Trash") || path.contains("/Caches") || path.contains("/node_modules") { return true }
         if path.contains("/Contents/PlugIns") || path.contains(".bundle/Contents") { return true }
         if path.contains("/PluginVault/Disabled") || path.contains("/PluginVault/Deleted") { return true }
-        if path.contains("/PLAGIN/_removed") { return true }
         return false
     }
 

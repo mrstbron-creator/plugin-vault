@@ -22,6 +22,24 @@ rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "build/Plugin Vault.app" "$ZIP"
 echo "    архив: $ZIP ($(du -h "$ZIP" | cut -f1))"
 
+KEY="${PV_SIGNING_KEY_FILE:-.signing/ed25519_private.b64}"
+if [ ! -f "$KEY" ]; then
+  echo "Ошибка: нет ключа подписи $KEY" >&2
+  exit 1
+fi
+SIG="${ZIP}.sig"
+rm -f "$SIG"
+/usr/bin/swift Tools/sign_update.swift "$KEY" "$ZIP" "$SIG"
+echo "    подпись: $SIG"
+
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+  echo "==> Нотаризация (профиль $NOTARY_PROFILE)"
+  xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "build/Plugin Vault.app" || true
+  ditto -c -k --sequesterRsrc --keepParent "build/Plugin Vault.app" "$ZIP"
+  /usr/bin/swift Tools/sign_update.swift "$KEY" "$ZIP" "$SIG"
+fi
+
 echo "==> Коммит и push"
 git add -A
 git -c user.name="Plugin Vault" -c user.email="pluginvault@users.noreply.github.com" commit -m "Релиз ${VERSION}" >/dev/null 2>&1 || true
@@ -41,5 +59,10 @@ curl -s -o /dev/null -w "    загрузка: %{http_code}\n" -X POST \
   -H "Authorization: Bearer $GITHUB_TOKEN" -H "Content-Type: application/zip" \
   --data-binary @"$ZIP" \
   "https://uploads.github.com/repos/${LOGIN}/plugin-vault/releases/${RID}/assets?name=PluginVault-${VERSION}.zip"
+
+curl -s -o /dev/null -w "    подпись: %{http_code}\n" -X POST \
+  -H "Authorization: Bearer $GITHUB_TOKEN" -H "Content-Type: application/octet-stream" \
+  --data-binary @"$SIG" \
+  "https://uploads.github.com/repos/${LOGIN}/plugin-vault/releases/${RID}/assets?name=PluginVault-${VERSION}.zip.sig"
 
 echo "Готово: https://github.com/${LOGIN}/plugin-vault/releases/tag/v${VERSION}"

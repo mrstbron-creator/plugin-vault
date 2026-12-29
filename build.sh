@@ -35,6 +35,7 @@ rm -f /tmp/pv-arm64 /tmp/pv-x86_64
 
 echo "==> Копирование иконки…"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/UpdatePublicKey.txt "$APP/Contents/Resources/UpdatePublicKey.txt"
 
 echo "==> Info.plist…"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -50,8 +51,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleName</key><string>Plugin Vault</string>
 	<key>CFBundleDisplayName</key><string>Plugin Vault</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>2.0.0</string>
-	<key>CFBundleVersion</key><string>200</string>
+	<key>CFBundleShortVersionString</key><string>2.1.0</string>
+	<key>CFBundleVersion</key><string>210</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
@@ -60,8 +61,15 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-echo "==> Подпись (ad-hoc)…"
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+echo "==> Подпись…"
+IDENTITY="${CODESIGN_IDENTITY:-$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null | /usr/bin/awk '/Developer ID Application/ {print $2; exit}')}"
+if [ -n "$IDENTITY" ]; then
+  echo "    Developer ID: $IDENTITY"
+  codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$APP"
+else
+  echo "    Developer ID не найден — ad-hoc подпись (Gatekeeper предупредит на чужих Mac)"
+  codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+fi
 
 echo
 echo "Готово: $APP"

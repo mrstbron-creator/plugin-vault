@@ -73,7 +73,7 @@ enum TraceFinder {
     private static let installerDirs = ["~/Downloads", "~/Desktop", "~/Documents"]
     private static let dsStoreDirs = ["~/Desktop", "~/Documents", "~/Downloads", "/Applications", "/Library"]
 
-    static func find(vendor: String, plugins: [Plugin]) -> [TraceItem] {
+    static func find(vendor: String, plugins: [Plugin], includeHistory: Bool = false) -> [TraceItem] {
         let m = Matcher(vendor: vendor, plugins: plugins)
         var items: [TraceItem] = []
         var seen = Set<String>()
@@ -89,10 +89,10 @@ enum TraceFinder {
         // 1. Сами плагины: выбранные файлы, их ссылки и копии в хранилище.
         for p in plugins {
             if !p.path.isEmpty {
-                add(p.path, "Плагин", p.path.hasPrefix("/Library") ? "admin" : "trash")
+                add(p.path, "Плагин", p.path.hasPrefix("/Library") ? "admin" : "trash", "выбранный плагин")
             }
             if p.link != "-", p.link != p.path, FileManager.default.fileExists(atPath: p.link) {
-                add(p.link, "Копия на диске", "trash")
+                add(p.link, "Копия на диске", "trash", "ссылка на выбранный плагин")
             }
         }
 
@@ -102,11 +102,11 @@ enum TraceFinder {
             let root = expand(raw)
             for entry in entries(root) {
                 let path = root + "/" + entry
-                guard m.matches(entry) else { continue }
+                guard let why = m.matchReason(entry) else { continue }
                 if path.hasSuffix(".app") {
-                    add(path, "Приложение", systemRoots.contains { $0.0 == raw } ? "admin" : "trash")
+                    add(path, "Приложение", systemRoots.contains { $0.0 == raw } ? "admin" : "trash", why)
                 } else {
-                    add(path, kind, path.hasPrefix("/Library") || path.hasPrefix("/var/db") ? "admin" : "trash")
+                    add(path, kind, path.hasPrefix("/Library") || path.hasPrefix("/var/db") ? "admin" : "trash", why)
                 }
             }
         }
@@ -168,12 +168,14 @@ enum TraceFinder {
             }
         }
 
-        // 6. История shell.
-        for path in historyFiles.map(expand) + expandHistoryGlobs() {
-            guard let text = textFile(path) else { continue }
-            let count = text.components(separatedBy: "\n").filter { m.matches($0) }.count
-            guard count > 0 else { continue }
-            add(path, "История", "history", "\(count) строк(и)")
+        // 6. История shell — только по явному запросу.
+        if includeHistory {
+            for path in historyFiles.map(expand) + expandHistoryGlobs() {
+                guard let text = textFile(path) else { continue }
+                let count = text.components(separatedBy: "\n").filter { m.matches($0) }.count
+                guard count > 0 else { continue }
+                add(path, "История", "history", "\(count) строк(и)")
+            }
         }
 
         // 7. .DS_Store.
@@ -203,7 +205,7 @@ enum TraceFinder {
         // 9. Записи Keychain — только показать, не удалять автоматически.
         for probe in [vendor] + plugins.map({ $0.bundleID }).filter({ !$0.isEmpty }) {
             if keychainHas(probe) {
-                add("keychain:\(probe)", "Keychain", "report", "элемент Keychain")
+                add("keychain:\(probe)", "Keychain", "report", "только показан, не удаляется")
             }
         }
 
@@ -260,16 +262,43 @@ enum TraceFinder {
             norm(s).replacingOccurrences(of: " ", with: "")
         }
 
-        func matches(_ value: String) -> Bool {
+        func matchReason(_ value: String) -> String? {
             let e = Self.norm(value)
-            guard !e.isEmpty else { return false }
-            let compactValue = e.replacingOccurrences(of: " ", with: "")
-            for form in vendorForms {
-                if e.contains(form) { return true }
-                if compactValue.contains(form.replacingOccurrences(of: " ", with: "")) { return true }
+            guard !e.isEmpty else { return nil }
+            for form in vendorForms where Self.containsWord(e, form) {
+                return "имя производителя: \(form)"
             }
-            for name in names where e.contains(name) { return true }
-            for id in ids where e.contains(id) { return true }
+            for name in names where Self.containsWord(e, name) {
+                return "имя плагина: \(name)"
+            }
+            for id in ids where Self.isBundleMatch(e, id) {
+                return "bundle ID: \(id)"
+            }
+            return nil
+        }
+
+        func matches(_ value: String) -> Bool {
+            return matchReason(value) != nil
+        }
+
+        static func containsWord(_ hay: String, _ needle: String) -> Bool {
+            guard !needle.isEmpty else { return false }
+            var start = hay.startIndex
+            while let range = hay.range(of: needle, range: start..<hay.endIndex) {
+                let before = range.lowerBound > hay.startIndex ? hay[hay.index(before: range.lowerBound)] : nil
+                let after = range.upperBound < hay.endIndex ? hay[range.upperBound] : nil
+                let beforeOK = before == nil || !(before!.isLetter || before!.isNumber)
+                let afterOK = after == nil || !(after!.isLetter || after!.isNumber)
+                if beforeOK && afterOK { return true }
+                start = range.upperBound
+            }
+            return false
+        }
+
+        static func isBundleMatch(_ value: String, _ id: String) -> Bool {
+            if value == id { return true }
+            if value.hasPrefix(id + ".") { return true }
+            if value.contains("." + id + ".") { return true }
             return false
         }
     }
@@ -404,7 +433,7 @@ enum TraceFinder {
         return records
     }
 
-    static func shell(_ exe: String, _ args: [String], timeout: TimeInterval = 8) -> String? {
+    static func shellDetailed(_ exe: String, _ args: [String], timeout: TimeInterval = 8) -> (Int32, String)? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
@@ -428,9 +457,38 @@ enum TraceFinder {
         if timedOut { kill(p.processIdentifier, SIGKILL) }
         p.waitUntilExit()
         _ = group.wait(timeout: .now() + 2)
-        if timedOut || p.terminationStatus != 0 { return nil }
-        lock.lock(); defer { lock.unlock() }
-        return String(decoding: data, as: UTF8.self)
+        lock.lock(); let output = String(decoding: data, as: UTF8.self); lock.unlock()
+        if timedOut { return (124, output) }
+        return (p.terminationStatus, output)
+    }
+
+    static func shell(_ exe: String, _ args: [String], timeout: TimeInterval = 8) -> String? {
+        guard let result = shellDetailed(exe, args, timeout: timeout), result.0 == 0 else { return nil }
+        return result.1
+    }
+
+    static func adminDirectory() -> String {
+        let dir = PluginCore.appSupportURL.appendingPathComponent("Admin", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        return dir.path
+    }
+
+    /// Пишет временный скрипт только в приватный каталог 0700 и удаляет его после запуска.
+    static func runAdminScript(_ body: String, timeout: TimeInterval = 180) -> (Int32, String)? {
+        let dir = adminDirectory()
+        let path = dir + "/admin-\(UUID().uuidString).sh"
+        do {
+            try body.write(toFile: path, atomically: true, encoding: .utf8)
+        } catch { return nil }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        let command = "/bin/bash " + shQuote(path)
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let result = shellDetailed("/usr/bin/osascript",
+            ["-e", "do shell script \"\(escaped)\" with administrator privileges"], timeout: timeout)
+        try? FileManager.default.removeItem(atPath: path)
+        return result
     }
 }
 
@@ -508,48 +566,51 @@ enum TraceRemover {
             // Системные пути и receipts — одним запросом с правами администратора.
             let adminItems = items.filter { $0.action == "admin" || $0.action == "forget" }
             if !adminItems.isEmpty {
-                let scriptPath = NSTemporaryDirectory() + "pluginvault-purge-\(UUID().uuidString).sh"
-                var body = "#!/bin/bash\nset -u\nTRASH=\"\(NSHomeDirectory())/.Trash\"\nmkdir -p \"$TRASH\"\n"
-                for item in adminItems where item.action == "admin" {
-                    let name = (item.path as NSString).lastPathComponent
-                    body += "mv -n \(shQuote(item.path)) \"$TRASH/\(name)-\(UUID().uuidString.prefix(8))\" 2>/dev/null || true\n"
-                }
-                for item in adminItems where item.action == "forget" {
-                    if item.path.hasPrefix("pkgutil:") {
-                        let pkg = String(item.path.dropFirst("pkgutil:".count))
-                        body += "/usr/sbin/pkgutil --forget \(shQuote(pkg)) >/dev/null 2>&1 || true\n"
-                    } else {
-                        let pkg = ((item.path as NSString).lastPathComponent as NSString).deletingPathExtension
-                        body += "mv -n \(shQuote(item.path)) \"$TRASH/\\(UUID().uuidString.prefix(8))-\\(pkg).plist\" 2>/dev/null || true\n"
-                        body += "/usr/sbin/pkgutil --forget \(shQuote(pkg)) >/dev/null 2>&1 || true\n"
+                let trash = NSHomeDirectory() + "/.Trash"
+                var body = "#!/bin/bash\nset -u\n"
+                for item in adminItems {
+                    let uid = String(UUID().uuidString.prefix(8))
+                    if item.action == "admin" {
+                        let name = (item.path as NSString).lastPathComponent
+                        let dest = trash + "/\(uid)-\(name)"
+                        body += "if mv -n \(shQuote(item.path)) \(shQuote(dest)) 2>/dev/null; then printf 'OK|%s\\n' \(shQuote(item.path)); else printf 'FAIL|%s\\n' \(shQuote(item.path)); fi\n"
+                    } else if item.action == "forget" {
+                        if item.path.hasPrefix("pkgutil:") {
+                            let pkg = String(item.path.dropFirst("pkgutil:".count))
+                            body += "if /usr/sbin/pkgutil --forget \(shQuote(pkg)) >/dev/null 2>&1; then printf 'OK|%s\\n' \(shQuote(item.path)); else printf 'FAIL|%s\\n' \(shQuote(item.path)); fi\n"
+                        } else {
+                            let pkg = ((item.path as NSString).lastPathComponent as NSString).deletingPathExtension
+                            let name = (item.path as NSString).lastPathComponent
+                            let dest = trash + "/\(uid)-\(name)"
+                            body += "if mv -n \(shQuote(item.path)) \(shQuote(dest)) 2>/dev/null && /usr/sbin/pkgutil --forget \(shQuote(pkg)) >/dev/null 2>&1; then printf 'OK|%s\\n' \(shQuote(item.path)); else printf 'FAIL|%s\\n' \(shQuote(item.path)); fi\n"
+                        }
                     }
                 }
                 body += "exit 0\n"
-                if (try? body.write(toFile: scriptPath, atomically: true, encoding: .utf8)) != nil {
-                    let escaped = scriptPath.replacingOccurrences(of: "\\", with: "\\\\")
-                        .replacingOccurrences(of: "\"", with: "\\\"")
-                    _ = TraceFinder.shell("/usr/bin/osascript",
-                        ["-e", "do shell script \"/bin/bash '\(escaped)'\" with administrator privileges"], timeout: 180)
-                    try? fm.removeItem(atPath: scriptPath)
+                var okCount = 0
+                var failed: [String] = []
+                if let result = TraceFinder.runAdminScript(body, timeout: 180) {
+                    let out = result.1
+                    for line in out.split(separator: "\n") {
+                        if line.hasPrefix("OK|") {
+                            okCount += 1
+                        } else if line.hasPrefix("FAIL|") {
+                            failed.append(String(line.dropFirst("FAIL|".count)))
+                        }
+                    }
+                    if out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        failed = adminItems.map(\.path)
+                    }
+                } else {
+                    failed = adminItems.map(\.path)
                 }
-
-                // Проверяем, что реально исчезло; оставшееся пробуем по одному.
-                let fileItems = adminItems.filter { $0.action == "admin" }
-                var still = fileItems.filter { fm.fileExists(atPath: $0.path) }
-                for item in still {
-                    let retryPath = NSTemporaryDirectory() + "pv-retry-\(UUID().uuidString).sh"
-                    let name = (item.path as NSString).lastPathComponent
-                    let retry = "#!/bin/bash\nmv -n \(shQuote(item.path)) \"\(NSHomeDirectory())/.Trash/\(name)-\(UUID().uuidString.prefix(8))\" 2>/dev/null || true\nexit 0\n"
-                    try? retry.write(toFile: retryPath, atomically: true, encoding: .utf8)
-                    let esc = retryPath.replacingOccurrences(of: "\\", with: "\\\\")
-                        .replacingOccurrences(of: "\"", with: "\\\"")
-                    _ = TraceFinder.shell("/usr/bin/osascript",
-                        ["-e", "do shell script \"/bin/bash '\(esc)'\" with administrator privileges"], timeout: 120)
-                    try? fm.removeItem(atPath: retryPath)
+                for item in adminItems where item.action == "admin" {
+                    if FileManager.default.fileExists(atPath: item.path) && !failed.contains(item.path) {
+                        failed.append(item.path)
+                    }
                 }
-                still = fileItems.filter { fm.fileExists(atPath: $0.path) }
-                result.admin = fileItems.count - still.count
-                result.failed += still.map(\.path)
+                result.admin += okCount
+                result.failed += failed
             }
             result.failed = Array(Set(result.failed))
 
@@ -565,35 +626,79 @@ enum TraceRemover {
 
 // MARK: - Предпросмотр
 
+final class TraceSelectionController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    let items: [TraceItem]
+    private(set) var checked: [Bool]
+
+    init(items: [TraceItem]) {
+        self.items = items
+        self.checked = Array(repeating: true, count: items.count)
+    }
+
+    var selectedItems: [TraceItem] {
+        zip(items, checked).filter { $0.1 }.map { $0.0 }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let cell = NSTableCellView()
+        let item = items[row]
+        if tableColumn?.identifier.rawValue == "check" {
+            let box = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggle(_:)))
+            box.tag = row
+            box.state = checked[row] ? .on : .off
+            box.frame = NSRect(x: 4, y: 2, width: 18, height: 18)
+            cell.addSubview(box)
+        } else {
+            let reason = item.note.map { " · \($0)" } ?? ""
+            let text = "\(item.kind)  ·  \(item.shortPath)  ·  \(item.sizeText)\(reason)"
+            let label = makeLabel(text, size: 11)
+            label.frame = NSRect(x: 2, y: 3, width: 660, height: 17)
+            cell.addSubview(label)
+        }
+        return cell
+    }
+
+    @objc private func toggle(_ sender: NSButton) {
+        guard sender.tag >= 0 && sender.tag < checked.count else { return }
+        checked[sender.tag] = sender.state == .on
+    }
+}
+
 enum TracePreview {
 
-    @discardableResult
-    static func run(vendor: String, items: [TraceItem]) -> Bool {
+    /// Показывает полный список с чекбоксами. Возвращает выбранные элементы или nil при отмене.
+    static func select(vendor: String, items: [TraceItem]) -> [TraceItem]? {
         let alert = NSAlert()
-        alert.messageText = "Удалить все следы «\(vendor)»?"
+        alert.messageText = "Удалить следы «\(vendor)»?"
         let total = items.reduce(Int64(0)) { $0 + $1.bytes }
         let systemCount = items.filter(\.isSystem).count
         alert.informativeText = "Найдено объектов: \(items.count) · \(human(total)).\n"
-            + "Плагины и следы переместятся в Корзину."
+            + "Снимите галочки с того, что удалять не нужно. Причина совпадения — после размера."
             + (systemCount > 0 ? "\nДля \(systemCount) системных объектов потребуется пароль администратора." : "")
 
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        let controller = TraceSelectionController(items: items)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 720, height: 340))
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
-        let tv = NSTextView(frame: scroll.bounds)
-        tv.isEditable = false
-        tv.isVerticallyResizable = true
-        tv.textContainer?.widthTracksTextView = true
-        tv.isSelectable = true
-        tv.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        tv.string = items.map { "\($0.kind)  ·  \($0.shortPath)  ·  \($0.sizeText)" }.joined(separator: "\n")
-        tv.autoresizingMask = [.width]
+        let tv = NSTableView(frame: scroll.bounds)
+        tv.rowHeight = 22
+        tv.usesAlternatingRowBackgroundColors = true
+        let checkCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("check"))
+        checkCol.width = 26
+        let nameCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
+        nameCol.width = 690
+        tv.addTableColumn(checkCol)
+        tv.addTableColumn(nameCol)
+        tv.dataSource = controller
+        tv.delegate = controller
         scroll.documentView = tv
         alert.accessoryView = scroll
-
-        alert.addButton(withTitle: "В Корзину")
+        alert.addButton(withTitle: "Удалить выбранное")
         alert.addButton(withTitle: "Отмена")
-        return alert.runModal() == .alertFirstButtonReturn
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return controller.selectedItems
     }
 
     static func human(_ bytes: Int64) -> String {

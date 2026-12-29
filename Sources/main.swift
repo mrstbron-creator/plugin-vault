@@ -192,15 +192,22 @@ final class AppModel {
         return changed
     }
 
+    private func csvField(_ s: String) -> String {
+        if s.contains(";") || s.contains("\"") || s.contains("\n") || s.contains("\r") {
+            return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        return s
+    }
+
     func exportCSV() -> String {
         var rows = ["Плагин;Формат;Производитель;Категория;Версия;Размер;Путь;Включён;Битая ссылка;Изменён"]
         for p in filtered {
             rows.append([p.name, p.format, p.vendor, p.category, p.version, p.sizeText,
                          p.path, p.enabled ? "да" : "нет", p.broken ? "да" : "нет", p.modified]
-                        .map { $0.replacingOccurrences(of: ";", with: ",") }
+                        .map { csvField($0) }
                         .joined(separator: ";"))
         }
-        return rows.joined(separator: "\n")
+        return "\u{FEFF}" + rows.joined(separator: "\r\n")
     }
 
     func scan(full: Bool = false, completion: @escaping () -> Void) {
@@ -595,7 +602,7 @@ final class SidebarView: NSView {
         switch c {
         case "Effect": return "waveform"
         case "Instrument": return "pianokeys"
-        case "MIDI": return "pianokeys.inverse"
+        case "MIDI": return "pianokeys"
         default: return "wrench.and.screwdriver"
         }
     }
@@ -1198,11 +1205,23 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         guard !targets.isEmpty else { return }
         let title = vendors.count == 1 ? vendors[0] : "\(vendors.count) производителей"
 
+        var includeHistory = false
+        let historyAlert = NSAlert()
+        historyAlert.messageText = "Дополнительно"
+        historyAlert.informativeText = "Очистить историю команд shell? Перед изменением файл истории сохраняется в Корзину."
+        let historyCheckbox = NSButton(checkboxWithTitle: "Очистить историю shell (zsh/bash)", target: nil, action: nil)
+        historyCheckbox.state = .off
+        historyAlert.accessoryView = historyCheckbox
+        historyAlert.addButton(withTitle: "Продолжить")
+        historyAlert.addButton(withTitle: "Отмена")
+        if historyAlert.runModal() != .alertFirstButtonReturn { return }
+        includeHistory = historyCheckbox.state == .on
+
         statusLabel.stringValue = "Ищу следы «\(title)»…"
         DispatchQueue.global(qos: .userInitiated).async {
             var items: [TraceItem] = []
             for v in vendors {
-                items += TraceFinder.find(vendor: v, plugins: targets.filter { $0.vendor == v })
+                items += TraceFinder.find(vendor: v, plugins: targets.filter { $0.vendor == v }, includeHistory: includeHistory)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -1215,8 +1234,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                     a.runModal()
                     return
                 }
-                guard TracePreview.run(vendor: title, items: items) else { return }
-                let systemCount = items.filter { $0.action == "admin" || $0.action == "forget" }.count
+                guard let selected = TracePreview.select(vendor: title, items: items), !selected.isEmpty else { return }
+                let systemCount = selected.filter { $0.action == "admin" || $0.action == "forget" }.count
                 if systemCount > 0 {
                     let warn = NSAlert()
                     warn.messageText = "Потребуется пароль администратора"
@@ -1227,7 +1246,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
                 }
                 NSApp.activate(ignoringOtherApps: true)
                 self.statusLabel.stringValue = "Удаляю следы «\(title)»…"
-                TraceRemover.remove(items, vendors: vendors, plugins: targets) { result in
+                TraceRemover.remove(selected, vendors: vendors, plugins: targets) { result in
                     self.model.scan { self.reload() }
                     let a = NSAlert()
                     a.messageText = "Следы «\(title)» удалены"
@@ -1414,6 +1433,45 @@ extension NSBox {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var controller: MainWindowController?
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if DEBUG
+        if let idx = CommandLine.arguments.firstIndex(of: "--verify-update"), idx + 2 < CommandLine.arguments.count {
+            let zip = CommandLine.arguments[idx + 1]
+            let sig = CommandLine.arguments[idx + 2]
+            var valid = false
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: zip)),
+               let text = try? String(contentsOfFile: sig, encoding: .utf8),
+               let sigData = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                valid = GitHubUpdater.verifySignature(sigData, for: data)
+            }
+            print("VERIFY \(valid)")
+            exit(valid ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--self-test") {
+            var ok = true
+            let probe = Plugin(id: "1", name: "Ozone 12.component", path: "/tmp/x", format: "AU",
+                               vendor: "iZotope", category: "Effect", sizeKB: 1, version: "1",
+                               bundleID: "com.izotope.Ozone12", arch: "arm64", modified: "01.01.2026",
+                               link: "-", enabled: true, stored: "/tmp/x", broken: false)
+            let m = TraceFinder.Matcher(vendor: "iZotope", plugins: [probe])
+            let good1 = m.matches("Ozone 12")
+            let good2 = m.matches("com.izotope.Ozone12")
+            let bad1 = m.matches("myozonefolder")
+            let bad2 = m.matches("com.other.Ozone12x")
+            print("MATCH good=\(good1 && good2) bad=\(!bad1 && !bad2)")
+            if !(good1 && good2 && !bad1 && !bad2) { ok = false }
+            let model = AppModel()
+            model.plugins = [Plugin(id: "2", name: "Test;\"Plug\"\nLine", path: "/tmp/a;b",
+                                    format: "VST3", vendor: "V", category: "Effect", sizeKB: 2,
+                                    version: "1", bundleID: "b", arch: "arm64", modified: "01.01.2026",
+                                    link: "-", enabled: true, stored: "/tmp/a;b", broken: false)]
+            let csv = model.exportCSV()
+            let bom = csv.hasPrefix("\u{FEFF}")
+            let quoted = csv.contains("\"Test;\"\"Plug\"\"\nLine\"")
+            print("CSV bom=\(bom) quoted=\(quoted)")
+            if !(bom && quoted) { ok = false }
+            print(ok ? "SELFTEST OK" : "SELFTEST FAILED")
+            exit(ok ? 0 : 1)
+        }
         if let idx = CommandLine.arguments.firstIndex(of: "--op-test"), idx + 2 < CommandLine.arguments.count {
             let op = CommandLine.arguments[idx + 1]
             let target = CommandLine.arguments[idx + 2]
@@ -1487,16 +1545,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+#endif
         NSApp.appearance = NSAppearance(named: .darkAqua)
         controller = MainWindowController()
         controller?.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if let status = GitHubUpdater.consumeStatus() {
+            let alert = NSAlert()
+            alert.messageText = "Обновление не удалось"
+            alert.informativeText = status
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+#if DEBUG
         if CommandLine.arguments.contains("--dump") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
                 self.dump()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { NSApp.terminate(nil) }
             }
         }
+#endif
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -1511,6 +1579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 // MARK: - Служебный режим: только показать следы (ничего не удаляет)
 
+#if DEBUG
 if let index = CommandLine.arguments.firstIndex(of: "--dump-traces"),
    index + 1 < CommandLine.arguments.count {
     let vendor = CommandLine.arguments[index + 1]
@@ -1524,6 +1593,7 @@ if let index = CommandLine.arguments.firstIndex(of: "--dump-traces"),
     print("TOTAL \(items.count) \(TracePreview.human(items.reduce(0) { $0 + $1.bytes }))")
     exit(0)
 }
+#endif
 
 let app = NSApplication.shared
 let delegate = AppDelegate()
